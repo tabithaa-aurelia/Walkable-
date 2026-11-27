@@ -1,0 +1,198 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { GameHud } from './components/GameHud';
+import { OfficerModal } from './components/OfficerModal';
+import { PauseModal, TripCompleteModal } from './components/PauseAndCompleteModals';
+import { SimulationCanvas, type SimulationApi } from './components/SimulationCanvas';
+import { TicketModal } from './components/TicketModal';
+import { TitleScreen } from './components/TitleScreen';
+import { createInitialPelicans } from './game/simLogic';
+import type { GameState, HudSnapshot, McRole, TimeOfDay } from './game/types';
+
+function getInitialAutoStart(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('autostart') === '1';
+}
+
+export default function App() {
+  const [gameState, setGameState] = useState<GameState>(() =>
+    getInitialAutoStart() ? 'playing' : 'title'
+  );
+  const [role, setRole] = useState<McRole>('reguler');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('siang');
+  const [muted, setMuted] = useState(false);
+  const [cameraPreset, setCameraPreset] = useState<'follow' | 'overview'>('follow');
+  const [activeModal, setActiveModal] = useState<'none' | 'ticket' | 'officer' | 'help_center'>('none');
+
+  const apiRef = useRef<SimulationApi | null>(null);
+
+  const [hud, setHud] = useState<HudSnapshot>(() => ({
+    gameState: getInitialAutoStart() ? 'playing' : 'title',
+    role: 'reguler',
+    comfort: 74,
+    rvmPoints: 10,
+    litterRecycled: 0,
+    tripsCompleted: 0,
+    ticket: null,
+    timeOfDay: 'siang',
+    activePrompt: null,
+    pelicans: createInitialPelicans(),
+    buses: [
+      { id: 'bus-1', corridor: 'Koridor 1', etaSeconds: 10, phase: 'cruising', doorOpenProgress: 0 },
+      { id: 'bus-2', corridor: 'Koridor 2', etaSeconds: 8, phase: 'cruising', doorOpenProgress: 0 },
+    ],
+    playerX: 0,
+    playerZ: 0,
+    playerYaw: 0,
+    bollardAlarmActive: false,
+    activeFines: [],
+    notifications: [],
+    muted: false,
+    lastTripSummary: null,
+  }));
+
+  useEffect(() => {
+    document.body.dataset.state = gameState;
+  }, [gameState]);
+
+  const handleStart = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setActiveModal('none');
+    setGameState('playing');
+  }, []);
+
+  // Enter/Space shortcut on Title Screen
+  useEffect(() => {
+    if (gameState !== 'title') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        handleStart();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [gameState, handleStart]);
+
+  const handleTogglePause = useCallback(() => {
+    if (activeModal !== 'none') {
+      setActiveModal('none');
+      return;
+    }
+    setGameState((prev) => (prev === 'playing' ? 'paused' : prev === 'paused' ? 'playing' : prev));
+  }, [activeModal]);
+
+  const handleToggleCamera = useCallback(() => {
+    setCameraPreset((prev) => {
+      const next = prev === 'follow' ? 'overview' : 'follow';
+      apiRef.current?.setCameraPreset(next);
+      return next;
+    });
+  }, []);
+
+  const handleTripComplete = useCallback(
+    (summary: NonNullable<HudSnapshot['lastTripSummary']>) => {
+      setActiveModal('none');
+      setHud((prev) => ({ ...prev, lastTripSummary: summary }));
+      setGameState('gameover');
+    },
+    []
+  );
+
+  const handleContinueAfterTrip = useCallback(() => {
+    apiRef.current?.resetForNewTrip();
+    setCameraPreset('follow');
+    setGameState('playing');
+  }, []);
+
+  const handleReturnTitle = useCallback(() => {
+    setActiveModal('none');
+    apiRef.current?.resetForNewTrip();
+    setCameraPreset('follow');
+    setGameState('title');
+  }, []);
+
+  return (
+    <main className="relative h-screen w-screen overflow-hidden bg-slate-950">
+      {/* Isolated 3D WebGL Viewport */}
+      <SimulationCanvas
+        gameState={gameState}
+        role={role}
+        timeOfDay={timeOfDay}
+        muted={muted}
+        modalOpen={activeModal !== 'none'}
+        onHudUpdate={setHud}
+        onOpenTicketModal={() => setActiveModal('ticket')}
+        onOpenOfficerModal={(mode = 'officer') => setActiveModal(mode)}
+        onTripComplete={handleTripComplete}
+        onTogglePause={handleTogglePause}
+        apiRef={apiRef}
+      />
+
+      {/* Title Screen & Character Selector */}
+      {gameState === 'title' && (
+        <TitleScreen
+          selectedRole={role}
+          onSelectRole={setRole}
+          onStart={handleStart}
+        />
+      )}
+
+      {/* Playing HUD */}
+      {gameState === 'playing' && (
+        <GameHud
+          hud={hud}
+          cameraPreset={cameraPreset}
+          onChangeTime={setTimeOfDay}
+          onToggleCamera={handleToggleCamera}
+          onToggleMute={() => setMuted((m) => !m)}
+          onPause={() => setGameState('paused')}
+          onTriggerInteract={() => apiRef.current?.triggerInteract()}
+        />
+      )}
+
+      {/* Interactive Ticket Machine Modal */}
+      {gameState === 'playing' && activeModal === 'ticket' && (
+        <TicketModal
+          rvmPoints={hud.rvmPoints}
+          role={role}
+          onBuy={(corridor, payment) =>
+            apiRef.current?.buyTicket(corridor, payment) ?? { ok: false, error: 'Simulasi belum siap' }
+          }
+          onClose={() => setActiveModal('none')}
+        />
+      )}
+
+      {/* Interactive Officer / Mesin Pusat Bantuan Modal */}
+      {gameState === 'playing' && (activeModal === 'officer' || activeModal === 'help_center') && (
+        <OfficerModal
+          mode={activeModal}
+          busesSnapshot={hud.buses}
+          onApplyComfort={(delta, msg) => apiRef.current?.applyOfficerComfort(delta, msg)}
+          onClose={() => setActiveModal('none')}
+        />
+      )}
+
+      {/* Pause Modal */}
+      {gameState === 'paused' && (
+        <PauseModal
+          comfort={hud.comfort}
+          rvmPoints={hud.rvmPoints}
+          tripsCompleted={hud.tripsCompleted}
+          onResume={() => setGameState('playing')}
+          onReturnTitle={handleReturnTitle}
+        />
+      )}
+
+      {/* Trip Complete Modal */}
+      {gameState === 'gameover' && hud.lastTripSummary && (
+        <TripCompleteModal
+          summary={hud.lastTripSummary}
+          onContinueExplore={handleContinueAfterTrip}
+          onReturnTitle={handleReturnTitle}
+        />
+      )}
+    </main>
+  );
+}

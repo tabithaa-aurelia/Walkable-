@@ -1,0 +1,1475 @@
+import { useEffect, useRef } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { soundEngine } from '../game/audio';
+import {
+  applyComfortDelta,
+  canBoardBus,
+  CCTV_ZONE_SPECS,
+  computeBusEtaSeconds,
+  createInitialBollards,
+  createInitialPelicans,
+  evaluateBollardSensor,
+  findNearestCctv,
+  findNearestRvm,
+  getJalanLayangPose,
+  getLightingForTime,
+  HALTE_BUS_STOP_NE_U,
+  HALTE_BUS_STOP_SW_U,
+  HALTE_BYPASS_U,
+  HALTE_NE_U,
+  HALTE_S,
+  HALTE_SW_U,
+  LAYANG_S_RAMP_N0,
+  LAYANG_S_RAMP_S1,
+  purchaseTicket,
+  ROAD_S_MAX,
+  ROAD_S_MIN,
+  ROLE_CONFIG,
+  RVM_S,
+  RVM_U,
+  SCHOOL_GATE_S,
+  stepBus,
+  stepLitterItems,
+  stepPelican,
+  stepVehicles,
+  suToWorld,
+  TACTILE_GUIDE_U,
+  triggerPelican,
+  worldToSU,
+  ZEBRA_1_S,
+  ZEBRA_2_S,
+} from '../game/simLogic';
+import type {
+  ActiveFineBadge,
+  BollardClusterState,
+  BusState,
+  CctvState,
+  GameState,
+  HudSnapshot,
+  InteractablePrompt,
+  LitterItem,
+  McRole,
+  NpcKind,
+  NpcLitterPhase,
+  PelicanState,
+  TechNotification,
+  TicketInfo,
+  TimeOfDay,
+  VehicleState,
+} from '../game/types';
+import {
+  buildBusMesh,
+  buildCharacterMesh,
+  buildLitterMesh,
+  buildSekolahXWorld,
+  buildVehicleMesh,
+  type CharacterHandles,
+} from '../game/worldBuilder';
+
+export interface SimulationApi {
+  triggerInteract: () => void;
+  buyTicket: (corridor: 'Koridor 1' | 'Koridor 2', payment: 'QRIS' | 'Kartu Pelajar' | 'Poin RVM') => {
+    ok: boolean;
+    error?: string;
+  };
+  applyOfficerComfort: (delta: number, message: string) => void;
+  resetForNewTrip: () => void;
+  setCameraPreset: (preset: 'follow' | 'overview') => void;
+}
+
+interface SimulationCanvasProps {
+  gameState: GameState;
+  role: McRole;
+  timeOfDay: TimeOfDay;
+  muted: boolean;
+  modalOpen: boolean;
+  onHudUpdate: (snapshot: HudSnapshot) => void;
+  onOpenTicketModal: () => void;
+  onOpenOfficerModal: (mode?: 'officer' | 'help_center') => void;
+  onTripComplete: (summary: {
+    corridor: string;
+    routeName: string;
+    comfort: number;
+    rvmPoints: number;
+    tripsCompleted: number;
+  }) => void;
+  onTogglePause: () => void;
+  apiRef: React.MutableRefObject<SimulationApi | null>;
+}
+
+interface NpcActor {
+  id: string;
+  kind: NpcKind;
+  handles: CharacterHandles;
+  s: number;
+  u: number;
+  dirSign: 1 | -1;
+  speed: number;
+  mode: 'sidewalk' | 'waiting_halte' | 'boarding';
+  targetHalte?: 'halte_ne' | 'halte_sw';
+  walkPhase: number;
+  canLitter: boolean;
+  litterPhase: NpcLitterPhase;
+  litterCooldown: number;
+  phaseTimer: number;
+  droppedPos: { s: number; u: number } | null;
+  targetRvm: { id: string; s: number; u: number } | null;
+  lockedCctvId: string | null;
+  bottleMesh?: THREE.Group;
+}
+
+const _fwd = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _move = new THREE.Vector3();
+const _camDelta = new THREE.Vector3();
+const _targetFocus = new THREE.Vector3();
+const _desiredCamPos = new THREE.Vector3();
+const _projVec = new THREE.Vector3();
+const _beamTargetVec = new THREE.Vector3();
+
+function detectSoftwareGl(): boolean {
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
+export function SimulationCanvas({
+  gameState,
+  role,
+  timeOfDay,
+  muted,
+  modalOpen,
+  onHudUpdate,
+  onOpenTicketModal,
+  onOpenOfficerModal,
+  onTripComplete,
+  onTogglePause,
+  apiRef,
+}: SimulationCanvasProps) {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+
+  // Latest React props stored in refs so WebGL effect never tears down
+  const gameStateRef = useRef(gameState);
+  const roleRef = useRef(role);
+  const timeOfDayRef = useRef(timeOfDay);
+  const modalOpenRef = useRef(modalOpen);
+  const callbacksRef = useRef({
+    onHudUpdate,
+    onOpenTicketModal,
+    onOpenOfficerModal,
+    onTripComplete,
+    onTogglePause,
+  });
+
+  useEffect(() => {
+    gameStateRef.current = gameState;
+  }, [gameState]);
+
+  useEffect(() => {
+    roleRef.current = role;
+  }, [role]);
+
+  useEffect(() => {
+    timeOfDayRef.current = timeOfDay;
+  }, [timeOfDay]);
+
+  useEffect(() => {
+    modalOpenRef.current = modalOpen;
+  }, [modalOpen]);
+
+  useEffect(() => {
+    soundEngine.muted = muted;
+  }, [muted]);
+
+  useEffect(() => {
+    callbacksRef.current = {
+      onHudUpdate,
+      onOpenTicketModal,
+      onOpenOfficerModal,
+      onTripComplete,
+      onTogglePause,
+    };
+  }, [onHudUpdate, onOpenTicketModal, onOpenOfficerModal, onTripComplete, onTogglePause]);
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const isSoftwareGl = detectSoftwareGl();
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+
+    const canvas = renderer.domElement;
+    canvas.style.display = 'block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.setAttribute('data-testid', 'sim-canvas');
+    container.appendChild(canvas);
+
+    const scene = new THREE.Scene();
+    const initLighting = getLightingForTime(timeOfDayRef.current);
+    scene.background = new THREE.Color(initLighting.skyColor);
+    scene.fog = new THREE.FogExp2(initLighting.fogColor, 0.0028);
+
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmremGenerator.dispose();
+
+    const camera = new THREE.PerspectiveCamera(
+      52,
+      (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
+      0.6,
+      760
+    );
+    camera.position.set(-22, 24, -20);
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.08;
+    controls.maxPolarAngle = Math.PI / 2 - 0.07;
+    controls.minDistance = 6;
+    controls.maxDistance = 175;
+    controls.enablePan = false;
+
+    // 3-Point Warm/Cool Lighting Rig
+    const hemiLight = new THREE.HemisphereLight(
+      initLighting.hemiSky,
+      initLighting.hemiGround,
+      initLighting.hemiIntensity
+    );
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(initLighting.sunColor, initLighting.sunIntensity);
+    sunLight.position.set(28, 46, -18);
+    sunLight.castShadow = !isSoftwareGl;
+    sunLight.shadow.mapSize.set(1024, 1024);
+    const d = 48;
+    sunLight.shadow.camera.left = -d;
+    sunLight.shadow.camera.right = d;
+    sunLight.shadow.camera.top = d;
+    sunLight.shadow.camera.bottom = -d;
+    sunLight.shadow.camera.near = 2;
+    sunLight.shadow.camera.far = 120;
+    sunLight.shadow.bias = -0.0005;
+    sunLight.shadow.normalBias = 0.02;
+    scene.add(sunLight);
+
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.4);
+    rimLight.position.set(-30, 18, 30);
+    scene.add(rimLight);
+
+    // Build Kawasan Sekolah X 3D World
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    const world = buildSekolahXWorld(maxAniso);
+    scene.add(world.worldGroup);
+
+    // Simulation Mutable State
+    const spawnPos = suToWorld(SCHOOL_GATE_S, TACTILE_GUIDE_U + 0.8);
+    const simState = {
+      comfort: 74,
+      rvmPoints: 10,
+      litterRecycled: 0,
+      tripsCompleted: 0,
+      ticket: null as TicketInfo | null,
+      playerX: spawnPos.x,
+      playerZ: spawnPos.z,
+      playerYaw: Math.PI / 4,
+      playerWalkDist: 0,
+      unsafeCrossCooldown: 0,
+      activePrompt: null as InteractablePrompt | null,
+      notifications: [] as TechNotification[],
+      notifSeq: 1,
+      lastTripSummary: null as HudSnapshot['lastTripSummary'],
+      cameraPreset: 'follow' as 'follow' | 'overview',
+      prevGameState: gameStateRef.current,
+      prevRole: roleRef.current,
+      pelicanChimeAccum: 0,
+      totemRefreshAccum: 0,
+      cctvSimTimer: 7.5,
+      cctvRoundRobin: 0,
+      hudEmitAccum: 0,
+      titleOrbitAngle: 0.4,
+    };
+
+    const pushNotification = (title: string, detail: string, tone: 'positive' | 'warning' | 'info') => {
+      simState.notifications = [
+        {
+          id: simState.notifSeq++,
+          title,
+          detail,
+          tone,
+          timestamp: Date.now(),
+        },
+        ...simState.notifications.slice(0, 2),
+      ];
+    };
+
+    // Player Mesh (rebuild on role change)
+    let playerChar = buildCharacterMesh(roleRef.current, world.contactShadowTex);
+    playerChar.group.position.set(simState.playerX, 0.18, simState.playerZ);
+    playerChar.group.rotation.y = simState.playerYaw;
+    scene.add(playerChar.group);
+
+    // Pelicans
+    const pelicans: PelicanState[] = createInitialPelicans();
+
+    // Dense Retractable Bollards along sidewalk curb edges
+    const bollards: BollardClusterState[] = createInitialBollards();
+
+    // 6 AI Litter Detection CCTVs
+    const cctvs: CctvState[] = CCTV_ZONE_SPECS.map((z) => ({
+      ...z,
+      alertTimer: 0,
+    }));
+
+    // Litter collectibles near RVM & Sekolah X sidewalk
+    const litterItems: LitterItem[] = [
+      { id: 'lit-1', s: 14.5, u: 10.6, collected: false, respawnTimer: 0, kind: 'bottle' },
+      { id: 'lit-2', s: 19.2, u: 10.1, collected: false, respawnTimer: 0, kind: 'can' },
+      { id: 'lit-3', s: -12.0, u: 11.1, collected: false, respawnTimer: 0, kind: 'bottle' },
+      { id: 'lit-4', s: 1.5, u: 10.8, collected: false, respawnTimer: 0, kind: 'can' },
+    ];
+    for (const item of litterItems) {
+      const m = buildLitterMesh(item.kind);
+      const wp = suToWorld(item.s, item.u);
+      m.position.set(wp.x, 0.19, wp.z);
+      world.litterMeshes.set(item.id, m);
+      scene.add(m);
+    }
+
+    // Autonomous Vehicles (Cars + Motorcycles, with 2 scripted sidewalk-violator motorcycles)
+    const vehicles: VehicleState[] = [
+      { id: 'car-1', kind: 'car', dirSign: 1, s: -38, u: -3.0, baseU: -3.0, speed: 9.5, maxSpeed: 10.0, colorHex: 0xf8fafc, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
+      { id: 'car-2', kind: 'car', dirSign: 1, s: -16, u: -3.0, baseU: -3.0, speed: 9.0, maxSpeed: 9.5, colorHex: 0x3b82f6, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
+      { id: 'car-3', kind: 'car', dirSign: -1, s: 42, u: 3.0, baseU: 3.0, speed: 9.5, maxSpeed: 10.2, colorHex: 0xef4444, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
+      { id: 'car-4', kind: 'car', dirSign: -1, s: 12, u: 3.0, baseU: 3.0, speed: 8.8, maxSpeed: 9.4, colorHex: 0xeab308, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
+      { id: 'moto-v1', kind: 'motorcycle', dirSign: -1, s: 30, u: 5.8, baseU: 5.8, speed: 9.5, maxSpeed: 10.0, colorHex: 0xdc2626, isViolator: true, violatorState: 'cruising', violatorCooldown: 3.5, targetBollardId: null },
+      { id: 'moto-v2', kind: 'motorcycle', dirSign: -1, s: -6, u: 5.8, baseU: 5.8, speed: 9.2, maxSpeed: 9.8, colorHex: 0xf97316, isViolator: true, violatorState: 'cruising', violatorCooldown: 9.0, targetBollardId: null },
+      { id: 'moto-3', kind: 'motorcycle', dirSign: 1, s: 10, u: -5.4, baseU: -5.4, speed: 9.0, maxSpeed: 9.8, colorHex: 0x0ea5e9, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
+    ];
+    const vehicleMeshes = new Map<string, THREE.Group>();
+    for (const v of vehicles) {
+      const m = buildVehicleMesh(v.kind, v.colorHex, world.contactShadowTex, world.vehicleHeadBeamMat);
+      vehicleMeshes.set(v.id, m);
+      scene.add(m);
+    }
+
+    // Dedicated vehicles crossing the SW elevated Jalan Layang half (u = -14.7 & -11.3)
+    const flyoverVehicles: Array<{
+      id: string;
+      s: number;
+      u: number;
+      dirSign: 1 | -1;
+      speed: number;
+      mesh: THREE.Group;
+    }> = [
+      {
+        id: 'flyover-car-1',
+        s: 45,
+        u: -14.7,
+        dirSign: 1,
+        speed: 10.5,
+        mesh: buildVehicleMesh('car', 0x10b981, world.contactShadowTex, world.vehicleHeadBeamMat),
+      },
+      {
+        id: 'flyover-car-2',
+        s: 98,
+        u: -11.3,
+        dirSign: -1,
+        speed: 10.0,
+        mesh: buildVehicleMesh('car', 0x6366f1, world.contactShadowTex, world.vehicleHeadBeamMat),
+      },
+    ];
+    for (const fv of flyoverVehicles) {
+      scene.add(fv.mesh);
+    }
+
+    // Two Scheduled Public Transit BRT Buses
+    const buses: BusState[] = [
+      {
+        id: 'bus-1',
+        corridor: 'Koridor 1',
+        routeName: 'Sekolah X – Terminal Pusat',
+        dirSign: 1,
+        s: -28,
+        u: HALTE_BUS_STOP_SW_U,
+        speed: 8.5,
+        maxSpeed: 9.0,
+        phase: 'cruising',
+        dockTimer: 0,
+        doorOpenProgress: 0,
+        targetHalteId: 'halte_sw',
+      },
+      {
+        id: 'bus-2',
+        corridor: 'Koridor 2',
+        routeName: 'Sekolah X – Stasiun Kota',
+        dirSign: -1,
+        s: 26,
+        u: HALTE_BUS_STOP_NE_U,
+        speed: 8.5,
+        maxSpeed: 9.0,
+        phase: 'cruising',
+        dockTimer: 0,
+        doorOpenProgress: 0,
+        targetHalteId: 'halte_ne',
+      },
+    ];
+    const busVisuals = new Map<
+      string,
+      { group: THREE.Group; doorLeft: THREE.Mesh; doorRight: THREE.Mesh }
+    >();
+    const busHeadLight = new THREE.PointLight(0xfef9c3, 0, 20, 1.6);
+    busHeadLight.position.set(0, 1.0, 5.6);
+    for (const b of buses) {
+      const bm = buildBusMesh(b.corridor, maxAniso, world.contactShadowTex, world.vehicleHeadBeamMat);
+      if (b.id === 'bus-2') {
+        bm.group.add(busHeadLight);
+      }
+      busVisuals.set(b.id, bm);
+      scene.add(bm.group);
+    }
+
+    // Diverse Animated NPCs (Elderly, Child, Pregnant, Wheelchair, Blind, Student, plus scripted Litter Offenders)
+    const npcSpecs: Array<{
+      id: string;
+      kind: NpcKind;
+      s: number;
+      u: number;
+      dirSign: 1 | -1;
+      mode: 'sidewalk' | 'waiting_halte';
+      targetHalte?: 'halte_ne' | 'halte_sw';
+      canLitter?: boolean;
+      litterCooldown?: number;
+    }> = [
+      { id: 'npc-offender', kind: 'student', s: -12.0, u: 10.6, dirSign: 1, mode: 'sidewalk', canLitter: true, litterCooldown: 0.4 },
+      { id: 'npc-1', kind: 'elderly', s: -21, u: 9.4, dirSign: 1, mode: 'sidewalk' },
+      { id: 'npc-2', kind: 'child', s: 1.5, u: 11.4, dirSign: -1, mode: 'sidewalk', canLitter: true, litterCooldown: 14.5 },
+      { id: 'npc-3', kind: 'pregnant', s: 5.5, u: 9.6, dirSign: 1, mode: 'waiting_halte', targetHalte: 'halte_ne' },
+      { id: 'npc-4', kind: 'wheelchair', s: 4.2, u: 9.1, dirSign: 1, mode: 'waiting_halte', targetHalte: 'halte_ne' },
+      { id: 'npc-5', kind: 'blind', s: 12, u: -9.0, dirSign: -1, mode: 'sidewalk' },
+      { id: 'npc-6', kind: 'student', s: 6.0, u: -9.5, dirSign: -1, mode: 'waiting_halte', targetHalte: 'halte_sw' },
+    ];
+    const npcs: NpcActor[] = npcSpecs.map((spec) => {
+      const handles = buildCharacterMesh(spec.kind, world.contactShadowTex);
+      scene.add(handles.group);
+      let bottleMesh: THREE.Group | undefined;
+      if (spec.canLitter) {
+        bottleMesh = buildLitterMesh(spec.kind === 'student' ? 'bottle' : 'can');
+        bottleMesh.visible = false;
+        scene.add(bottleMesh);
+      }
+      return {
+        id: spec.id,
+        kind: spec.kind,
+        handles,
+        s: spec.s,
+        u: spec.u,
+        dirSign: spec.dirSign,
+        speed: spec.kind === 'elderly' ? 1.4 : spec.kind === 'child' ? 2.2 : 1.85,
+        mode: spec.mode,
+        targetHalte: spec.targetHalte,
+        walkPhase: Math.random() * Math.PI * 2,
+        canLitter: Boolean(spec.canLitter),
+        litterPhase: 'walking',
+        litterCooldown: spec.litterCooldown ?? 18.0,
+        phaseTimer: 0,
+        droppedPos: null,
+        targetRvm: null,
+        lockedCctvId: null,
+        bottleMesh,
+      };
+    });
+
+    // Input Tracking (WASD + Arrows + E + Esc/P)
+    const keysHeld = new Set<string>();
+
+    const performInteract = () => {
+      if (gameStateRef.current !== 'playing' || modalOpenRef.current) return;
+      const prompt = simState.activePrompt;
+      if (!prompt) return;
+
+      if (prompt.kind === 'pelican') {
+        const target = pelicans.find((p) => p.id === prompt.targetId);
+        if (target && triggerPelican(target)) {
+          soundEngine.playPelicanTrigger();
+          simState.comfort = applyComfortDelta(simState.comfort, 7, roleRef.current);
+          pushNotification(
+            'Smart Pelican Crossing Aktif',
+            'Lampu peringatan amber menyala, kendaraan mengerem di belakang garis henti.',
+            'positive'
+          );
+        }
+      } else if (prompt.kind === 'litter' || prompt.kind === 'rvm') {
+        const playerSU = worldToSU(simState.playerX, simState.playerZ);
+        let collectedCount = 0;
+        for (const lit of litterItems) {
+          if (lit.collected) continue;
+          const dist = Math.hypot(lit.s - playerSU.s, lit.u - playerSU.u);
+          if (dist < 4.5 || prompt.kind === 'rvm') {
+            lit.collected = true;
+            lit.respawnTimer = 24.0;
+            const mesh = world.litterMeshes.get(lit.id);
+            if (mesh) mesh.visible = false;
+            collectedCount++;
+            break;
+          }
+        }
+        if (collectedCount > 0 || prompt.kind === 'rvm') {
+          const pts = collectedCount > 0 ? 15 : 10;
+          simState.rvmPoints += pts;
+          simState.litterRecycled += 1;
+          simState.comfort = applyComfortDelta(simState.comfort, 8, roleRef.current);
+          soundEngine.playRvmDeposit();
+          pushNotification(
+            'Underground Smart RVM',
+            `Sampah tersortir otomatis! +${pts} Poin RVM & kenyamanan meningkat.`,
+            'positive'
+          );
+        }
+      } else if (prompt.kind === 'ticket_machine') {
+        soundEngine.playTicketChime();
+        callbacksRef.current.onOpenTicketModal();
+      } else if (prompt.kind === 'officer') {
+        soundEngine.playOfficerGreeting();
+        callbacksRef.current.onOpenOfficerModal('officer');
+      } else if (prompt.kind === 'help_center') {
+        soundEngine.playHelpCenterChime();
+        callbacksRef.current.onOpenOfficerModal('help_center');
+      } else if (prompt.kind === 'bus_board') {
+        const bus = buses.find((b) => b.id === prompt.targetId);
+        if (!bus) return;
+        const check = canBoardBus(simState.ticket, bus);
+        if (!check.allowed) {
+          soundEngine.playHazardAlert();
+          simState.comfort = applyComfortDelta(simState.comfort, -5, roleRef.current);
+          pushNotification('Tiket Diperlukan', check.reason || 'Silakan beli tiket terlebih dahulu.', 'warning');
+          return;
+        }
+        simState.comfort = applyComfortDelta(simState.comfort, 15, roleRef.current);
+        simState.tripsCompleted += 1;
+        const summary = {
+          corridor: simState.ticket!.corridor,
+          routeName: simState.ticket!.routeName,
+          comfort: simState.comfort,
+          rvmPoints: simState.rvmPoints,
+          tripsCompleted: simState.tripsCompleted,
+        };
+        simState.lastTripSummary = summary;
+        simState.ticket = null;
+        soundEngine.playTicketChime('Selamat menikmati perjalanan bersama bus Sekolah X.');
+        pushNotification(
+          'Level Boarding Berhasil!',
+          `Naik ${summary.corridor} tanpa celah peron dengan aman dan nyaman.`,
+          'positive'
+        );
+        callbacksRef.current.onTripComplete(summary);
+      }
+    };
+
+    // Expose API to React modals & HUD buttons
+    apiRef.current = {
+      triggerInteract: performInteract,
+      buyTicket: (corridor, paymentMethod) => {
+        const res = purchaseTicket({
+          corridor,
+          paymentMethod,
+          rvmPoints: simState.rvmPoints,
+          now: Date.now(),
+        });
+        if (!res.ok) {
+          soundEngine.playHazardAlert();
+          return { ok: false, error: res.error };
+        }
+        simState.rvmPoints = res.remainingRvmPoints;
+        simState.ticket = res.ticket!;
+        simState.comfort = applyComfortDelta(simState.comfort, 10, roleRef.current);
+        soundEngine.playTicketChime(
+          roleRef.current === 'tunanetra'
+            ? `Tiket ${corridor} berhasil dicetak. Silakan menuju Pintu Peron Otomatis.`
+            : undefined
+        );
+        pushNotification(
+          'Mesin Tiket Inklusif',
+          `Tiket ${corridor} (${paymentMethod}) aktif di inventaris.`,
+          'positive'
+        );
+        return { ok: true };
+      },
+      applyOfficerComfort: (delta, message) => {
+        simState.comfort = applyComfortDelta(simState.comfort, delta, roleRef.current);
+        pushNotification('Petugas Halte Sekolah X', message, 'info');
+      },
+      resetForNewTrip: () => {
+        const resetSpawn = suToWorld(SCHOOL_GATE_S, TACTILE_GUIDE_U + 0.8);
+        simState.playerX = resetSpawn.x;
+        simState.playerZ = resetSpawn.z;
+        simState.playerYaw = Math.PI / 4;
+        simState.cameraPreset = 'follow';
+      },
+      setCameraPreset: (preset) => {
+        simState.cameraPreset = preset;
+      },
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const code = e.code;
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
+        if (gameStateRef.current === 'playing' && !modalOpenRef.current) {
+          e.preventDefault();
+        }
+      }
+      if (code === 'KeyE' && !e.repeat) {
+        performInteract();
+      }
+      if ((code === 'Escape' || code === 'KeyP') && !e.repeat && gameStateRef.current === 'playing') {
+        callbacksRef.current.onTogglePause();
+      }
+      keysHeld.add(code);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysHeld.delete(e.code);
+    };
+    const clearInputs = () => {
+      keysHeld.clear();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearInputs);
+    document.addEventListener('visibilitychange', clearInputs);
+
+    const onResize = () => {
+      if (!container) return;
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    };
+    window.addEventListener('resize', onResize);
+
+    // Pre-warm shaders on GPU
+    if (!isSoftwareGl) {
+      renderer.compile(scene, camera);
+    }
+
+    const emitHud = () => {
+      const k1 = buses.find((b) => b.corridor === 'Koridor 1')!;
+      const k2 = buses.find((b) => b.corridor === 'Koridor 2')!;
+      const viewW = container.clientWidth || window.innerWidth;
+      const viewH = container.clientHeight || window.innerHeight;
+      const activeFines: ActiveFineBadge[] = [];
+      for (const npc of npcs) {
+        if (
+          npc.litterPhase === 'fined_paused' ||
+          npc.litterPhase === 'picking_up' ||
+          npc.litterPhase === 'walking_to_rvm'
+        ) {
+          const wp = suToWorld(npc.s, npc.u);
+          _projVec.set(wp.x, 2.35, wp.z).project(camera);
+          const visible = _projVec.z >= -1 && _projVec.z <= 1;
+          const screenX = (_projVec.x * 0.5 + 0.5) * viewW;
+          const screenY = (-_projVec.y * 0.5 + 0.5) * viewH;
+          activeFines.push({
+            id: npc.id,
+            screenX,
+            screenY,
+            visible,
+            label: 'TERKENA DENDA / E-TILANG SAMPAH',
+            sublabel:
+              npc.litterPhase === 'walking_to_rvm'
+                ? 'Menyetor sampah ke Smart RVM...'
+                : 'Denda otomatis tercatat oleh CCTV AI',
+          });
+        }
+      }
+
+      callbacksRef.current.onHudUpdate({
+        gameState: gameStateRef.current,
+        role: roleRef.current,
+        comfort: simState.comfort,
+        rvmPoints: simState.rvmPoints,
+        litterRecycled: simState.litterRecycled,
+        tripsCompleted: simState.tripsCompleted,
+        ticket: simState.ticket,
+        timeOfDay: timeOfDayRef.current,
+        activePrompt: simState.activePrompt,
+        pelicans: pelicans.map((p) => ({ ...p })),
+        buses: [
+          {
+            id: k1.id,
+            corridor: k1.corridor,
+            etaSeconds: computeBusEtaSeconds(k1),
+            phase: k1.phase,
+            doorOpenProgress: k1.doorOpenProgress,
+          },
+          {
+            id: k2.id,
+            corridor: k2.corridor,
+            etaSeconds: computeBusEtaSeconds(k2),
+            phase: k2.phase,
+            doorOpenProgress: k2.doorOpenProgress,
+          },
+        ],
+        playerX: simState.playerX,
+        playerZ: simState.playerZ,
+        playerYaw: simState.playerYaw,
+        bollardAlarmActive: bollards.some((b) => b.alarmTimer > 0),
+        activeFines,
+        notifications: simState.notifications,
+        muted: soundEngine.muted,
+        lastTripSummary: simState.lastTripSummary,
+      });
+    };
+
+    emitHud();
+
+    // Main Render & Simulation Loop
+    let frameId = 0;
+    let lastTime = performance.now();
+    let disposed = false;
+
+    function afterDraw(cb: () => void) {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (disposed) return;
+        const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+        if (status === gl.UNSIGNALED) {
+          frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          frameId = window.setTimeout(cb, 80);
+        }
+      };
+      frameId = window.setTimeout(poll, 5);
+    }
+
+    const animatePlayerMesh = (handles: CharacterHandles, distDelta: number) => {
+      if (distDelta > 0.001) {
+        simState.playerWalkDist += distDelta * 3.8;
+        const swing = Math.sin(simState.playerWalkDist) * 0.55;
+        if (handles.leftLeg) handles.leftLeg.rotation.x = swing;
+        if (handles.rightLeg) handles.rightLeg.rotation.x = -swing;
+        if (handles.leftArm) handles.leftArm.rotation.x = -swing * 0.7;
+        if (handles.rightArm && !handles.cane) handles.rightArm.rotation.x = swing * 0.7;
+        if (handles.cane) handles.cane.rotation.y = Math.sin(simState.playerWalkDist * 0.72) * 0.28;
+        if (handles.wheels) {
+          handles.wheels.forEach((w) => {
+            w.rotation.x += distDelta * 2.8;
+          });
+        }
+      } else {
+        if (handles.leftLeg) handles.leftLeg.rotation.x *= 0.85;
+        if (handles.rightLeg) handles.rightLeg.rotation.x *= 0.85;
+        if (handles.leftArm) handles.leftArm.rotation.x *= 0.85;
+        if (handles.rightArm && !handles.cane) handles.rightArm.rotation.x *= 0.85;
+        if (handles.cane) handles.cane.rotation.y *= 0.85;
+      }
+    };
+
+    const tick = () => {
+      if (disposed) return;
+      const now = performance.now();
+      const rawDt = (now - lastTime) / 1000;
+      lastTime = now;
+      const dt = Math.min(rawDt, isSoftwareGl ? 0.14 : 0.05);
+
+      // Rebuild MC mesh if user changed role
+      if (simState.prevRole !== roleRef.current) {
+        scene.remove(playerChar.group);
+        playerChar = buildCharacterMesh(roleRef.current, world.contactShadowTex);
+        playerChar.group.position.set(simState.playerX, 0.18, simState.playerZ);
+        playerChar.group.rotation.y = simState.playerYaw;
+        scene.add(playerChar.group);
+        simState.prevRole = roleRef.current;
+      }
+
+      // Snap camera smoothly when entering playing from title
+      if (simState.prevGameState !== gameStateRef.current) {
+        if (gameStateRef.current === 'playing' && simState.prevGameState === 'title') {
+          const camBehind = suToWorld(SCHOOL_GATE_S - 9.5, TACTILE_GUIDE_U - 0.8);
+          camera.position.set(camBehind.x, 5.2, camBehind.z);
+          controls.target.set(simState.playerX, 1.2, simState.playerZ);
+          keysHeld.clear();
+        }
+        simState.prevGameState = gameStateRef.current;
+      }
+
+      // Apply Time-of-Day lighting (including environmentIntensity for realistic Night mode)
+      const lightPreset = getLightingForTime(timeOfDayRef.current);
+      (scene.background as THREE.Color).setHex(lightPreset.skyColor);
+      if (scene.fog instanceof THREE.FogExp2) {
+        scene.fog.color.setHex(lightPreset.fogColor);
+      }
+      sunLight.color.setHex(lightPreset.sunColor);
+      const lightAlpha = Math.min(1, dt * 16);
+      sunLight.intensity = THREE.MathUtils.lerp(sunLight.intensity, lightPreset.sunIntensity, lightAlpha);
+      hemiLight.color.setHex(lightPreset.hemiSky);
+      hemiLight.groundColor.setHex(lightPreset.hemiGround);
+      hemiLight.intensity = THREE.MathUtils.lerp(hemiLight.intensity, lightPreset.hemiIntensity, lightAlpha);
+      scene.environmentIntensity = THREE.MathUtils.lerp(
+        scene.environmentIntensity,
+        lightPreset.environmentIntensity,
+        lightAlpha
+      );
+      world.streetLightLampMat.emissiveIntensity = lightPreset.streetLightsOn ? 2.4 : 0.15;
+      world.streetPointLights.forEach((pl) => {
+        pl.intensity = lightPreset.streetLightsOn ? 22 : 0;
+      });
+      world.vehicleHeadBeamMat.opacity =
+        timeOfDayRef.current === 'malam' ? 0.58 : timeOfDayRef.current === 'sore' ? 0.22 : 0.0;
+      busHeadLight.intensity = lightPreset.streetLightsOn ? 22 : 0;
+      const tactileEmissive =
+        roleRef.current === 'tunanetra' || timeOfDayRef.current === 'malam' ? 0.72 : 0.14;
+      world.tactileGuideMat.emissiveIntensity = tactileEmissive;
+      world.tactileDotsMat.emissiveIntensity = tactileEmissive + 0.04;
+      Object.values(world.haltes).forEach((h) => {
+        h.roofLedMat.emissiveIntensity = lightPreset.streetLightsOn ? 2.0 : 0.35;
+      });
+
+      const isSimRunning = gameStateRef.current === 'playing' || gameStateRef.current === 'title';
+
+      if (isSimRunning) {
+        // 1. Step Pelican Crossings
+        let anyCrossingActive = false;
+        for (const p of pelicans) {
+          const res = stepPelican(p, dt);
+          if (res.enteredCrossing) {
+            soundEngine.playPelicanCrossTick();
+          }
+          if (p.phase === 'crossing') anyCrossingActive = true;
+
+          // Update 3D Pelican visuals
+          const vis = world.pelicans[p.id];
+          const flash = Math.sin(now * 0.012) > 0;
+          const amberOn = p.phase === 'warning' || (p.phase === 'idle' && timeOfDayRef.current === 'malam');
+          vis.amberBeaconMats.forEach((m) => {
+            m.emissiveIntensity = p.phase === 'warning' ? (flash ? 2.6 : 0.25) : amberOn ? 1.1 : 0.18;
+          });
+          vis.pedRedMats.forEach((m) => {
+            m.emissiveIntensity = p.phase === 'crossing' ? 0.1 : 1.5;
+          });
+          vis.pedGreenMats.forEach((m) => {
+            m.emissiveIntensity =
+              p.phase === 'crossing' ? 2.0 : p.phase === 'cooldown' ? (flash ? 1.5 : 0.15) : 0.1;
+          });
+          vis.roadStudMats.forEach((m) => {
+            m.emissiveIntensity =
+              p.phase === 'warning' || p.phase === 'crossing'
+                ? 2.2
+                : timeOfDayRef.current === 'malam'
+                  ? 1.8
+                  : 0.35;
+          });
+          vis.signEmissiveMat.emissiveIntensity =
+            p.phase === 'warning' || timeOfDayRef.current === 'malam' ? 0.85 : 0.15;
+        }
+        const extraFlash = Math.sin(now * 0.008) > 0;
+        for (const ep of world.extraPelicans) {
+          ep.amberBeaconMats.forEach((m) => {
+            m.emissiveIntensity = extraFlash ? 2.1 : 0.45;
+          });
+          ep.pedRedMats.forEach((m) => {
+            m.emissiveIntensity = 1.3;
+          });
+          ep.pedGreenMats.forEach((m) => {
+            m.emissiveIntensity = 0.15;
+          });
+          ep.roadStudMats.forEach((m) => {
+            m.emissiveIntensity =
+              timeOfDayRef.current === 'malam' ? 1.85 : extraFlash ? 1.3 : 0.45;
+          });
+          ep.signEmissiveMat.emissiveIntensity = timeOfDayRef.current === 'malam' ? 0.85 : 0.25;
+        }
+        if (anyCrossingActive) {
+          simState.pelicanChimeAccum += dt;
+          if (simState.pelicanChimeAccum >= 1.2) {
+            simState.pelicanChimeAccum = 0;
+            soundEngine.playPelicanCrossTick();
+          }
+        }
+
+        // 2. Step Vehicles & Bollards
+        const { newlyTriggeredBollards } = stepVehicles(vehicles, pelicans, bollards, dt);
+        if (newlyTriggeredBollards.length > 0 && gameStateRef.current === 'playing') {
+          soundEngine.playBollardBeep();
+          simState.comfort = applyComfortDelta(simState.comfort, 7, roleRef.current);
+          pushNotification(
+            'BEEP WARNING! Bollard Hidrolik Aktif',
+            'Sensor mendeteksi motor naik ke trotoar — bollard naik dan memaksa motor kembali ke jalan.',
+            'positive'
+          );
+        }
+
+        const playerSU = worldToSU(simState.playerX, simState.playerZ);
+        for (const b of bollards) {
+          const motoInZone = vehicles.some(
+            (v) => v.kind === 'motorcycle' && v.u >= 7.1 && v.s >= b.sMin - 1.5 && v.s <= b.sMax + 1.5
+          );
+          const pedInZone = Math.abs(playerSU.u) >= 7.6 && playerSU.s >= b.sMin - 1.5 && playerSU.s <= b.sMax + 1.5;
+          evaluateBollardSensor(b, motoInZone, pedInZone, dt);
+
+          const vis = world.bollards[b.id];
+          if (vis) {
+            const yPos = -0.5 + b.raisedProgress * 0.69;
+            if (vis.posts.length > 0 && Math.abs(vis.posts[0].position.y - yPos) > 0.002) {
+              vis.posts.forEach((p) => {
+                p.position.y = yPos;
+              });
+            }
+            const alarmFlash = b.alarmTimer > 0 && Math.sin(now * 0.02) > 0;
+            vis.ledRingMat.emissiveIntensity = b.alarmTimer > 0 ? (alarmFlash ? 2.8 : 0.7) : 0.3;
+            vis.beaconMat.emissiveIntensity = b.alarmTimer > 0 ? (alarmFlash ? 3.2 : 0.4) : 0.12;
+          }
+        }
+
+        // Sync vehicle meshes (ground traffic stays flat alongside the ramp)
+        for (const v of vehicles) {
+          const vm = vehicleMeshes.get(v.id);
+          if (!vm) continue;
+          const wp = suToWorld(v.s, v.u);
+          const pose = getJalanLayangPose(v.s, v.u, v.dirSign);
+          vm.position.set(wp.x, pose.y, wp.z);
+          const yaw = v.dirSign === 1 ? Math.PI / 4 : -3 * Math.PI / 4;
+          vm.rotation.set(pose.pitchX, yaw, 0, 'YXZ');
+        }
+
+        // Step & sync elevated Jalan Layang flyover vehicles over the SW overpass half
+        for (const fv of flyoverVehicles) {
+          fv.s += fv.dirSign * fv.speed * dt;
+          if (fv.s > LAYANG_S_RAMP_S1) fv.s = LAYANG_S_RAMP_N0;
+          if (fv.s < LAYANG_S_RAMP_N0) fv.s = LAYANG_S_RAMP_S1;
+          const wp = suToWorld(fv.s, fv.u);
+          const pose = getJalanLayangPose(fv.s, fv.u, fv.dirSign);
+          fv.mesh.position.set(wp.x, pose.y, wp.z);
+          const yaw = fv.dirSign === 1 ? Math.PI / 4 : -3 * Math.PI / 4;
+          fv.mesh.rotation.set(pose.pitchX, yaw, 0, 'YXZ');
+        }
+
+        // 3. Step Buses & Halte Sekolah X Platform Screen Doors + Officer Supervision
+        for (const b of buses) {
+          const res = stepBus(b, pelicans, dt);
+          if (res.justOpenedDoors && gameStateRef.current === 'playing') {
+            soundEngine.playBusDoorChime();
+          }
+
+          const bv = busVisuals.get(b.id);
+          if (bv) {
+            const wp = suToWorld(b.s, b.u);
+            const pose = getJalanLayangPose(b.s, b.u, b.dirSign);
+            bv.group.position.set(wp.x, pose.y, wp.z);
+            const yaw = b.dirSign === 1 ? Math.PI / 4 : -3 * Math.PI / 4;
+            bv.group.rotation.set(pose.pitchX, yaw, 0, 'YXZ');
+            bv.doorLeft.position.z = 0.55 + b.doorOpenProgress * 0.85;
+            bv.doorRight.position.z = -0.55 - b.doorOpenProgress * 0.85;
+          }
+
+          const hh = world.haltes[b.targetHalteId];
+          if (hh) {
+            hh.psdLeftDoor.position.z = -2.55 + b.doorOpenProgress * 0.95;
+            hh.psdRightDoor.position.z = -3.75 - b.doorOpenProgress * 0.95;
+            // Officer walks closer to platform door edge and waves when bus docks!
+            const targetZ = b.phase === 'docked' ? -1.85 : hh.officerBaseLocalPos.z;
+            const targetX = b.phase === 'docked' ? -1.75 : hh.officerBaseLocalPos.x;
+            hh.officerGroup.position.x = THREE.MathUtils.damp(hh.officerGroup.position.x, targetX, 4, dt);
+            hh.officerGroup.position.z = THREE.MathUtils.damp(hh.officerGroup.position.z, targetZ, 4, dt);
+            hh.officerRightArm.rotation.z =
+              b.phase === 'docked' ? 2.3 + Math.sin(now * 0.008) * 0.45 : 0;
+          }
+        }
+
+        // Periodically refresh Halte digital totem screens
+        simState.totemRefreshAccum += dt;
+        if (simState.totemRefreshAccum >= 0.8) {
+          simState.totemRefreshAccum = 0;
+          const k1 = buses.find((b) => b.corridor === 'Koridor 1')!;
+          const k2 = buses.find((b) => b.corridor === 'Koridor 2')!;
+          const eta1 = computeBusEtaSeconds(k1);
+          const eta2 = computeBusEtaSeconds(k2);
+          const clockStr =
+            timeOfDayRef.current === 'siang'
+              ? '10:15'
+              : timeOfDayRef.current === 'sore'
+                ? '17:20'
+                : '20:30';
+          world.haltes.halte_ne.totemUpdate(eta1, eta2, clockStr);
+          world.haltes.halte_sw.totemUpdate(eta1, eta2, clockStr);
+        }
+
+        // 4. Step Litter & 11 AI Litter Detection CCTVs
+        stepLitterItems(litterItems, dt);
+        for (const lit of litterItems) {
+          const m = world.litterMeshes.get(lit.id);
+          if (m) {
+            m.visible = !lit.collected;
+            m.rotation.y += dt * 1.4;
+          }
+        }
+
+        for (const c of cctvs) {
+          if (c.alertTimer > 0) c.alertTimer = Math.max(0, c.alertTimer - dt);
+          const coneMat = world.cctvCones[c.id];
+          if (!coneMat) continue;
+          const nearLitter = litterItems.some(
+            (lit) => !lit.collected && Math.hypot(lit.s - c.s, lit.u - c.u) < 5.5
+          );
+          if (c.alertTimer > 0) {
+            const flash = Math.sin(now * 0.016) > 0;
+            coneMat.color.setHex(flash ? 0xf43f5e : 0x38bdf8);
+            coneMat.opacity = 0.42;
+          } else if (nearLitter) {
+            coneMat.color.setHex(0x38bdf8);
+            coneMat.opacity = 0.28 + Math.sin(now * 0.008) * 0.08;
+          } else {
+            coneMat.color.setHex(0x38bdf8);
+            coneMat.opacity = 0.16;
+          }
+        }
+
+        // Reset CCTV laser lock beams before updating locked NPCs
+        Object.values(world.cctvVisuals).forEach((cv) => {
+          cv.lockBeam.visible = false;
+        });
+
+        // 5. Step Diverse NPCs (with wide 4.08m rear pedestrian promenade & Active Littering E-Enforcement!)
+        for (const npc of npcs) {
+          if (npc.mode === 'sidewalk') {
+            if (npc.canLitter && gameStateRef.current === 'playing') {
+              if (npc.litterPhase === 'walking') {
+                npc.litterCooldown -= dt;
+                if (npc.litterCooldown <= 0 && Math.abs(npc.s) < 26) {
+                  npc.litterPhase = 'dropping';
+                  npc.phaseTimer = 0.25;
+                  npc.droppedPos = { s: npc.s, u: npc.u };
+                  if (npc.bottleMesh) {
+                    const dp = suToWorld(npc.s, npc.u);
+                    npc.bottleMesh.position.set(dp.x, 0.21, dp.z);
+                    npc.bottleMesh.visible = true;
+                  }
+                }
+              } else if (npc.litterPhase === 'dropping') {
+                npc.phaseTimer -= dt;
+                if (npc.phaseTimer <= 0) {
+                  simState.comfort = applyComfortDelta(simState.comfort, -7, roleRef.current);
+                  const cTarget = findNearestCctv(npc.s, npc.u);
+                  const cObj = cctvs.find((c) => c.id === cTarget.id);
+                  if (cObj) cObj.alertTimer = 6.5;
+                  npc.lockedCctvId = cTarget.id;
+                  soundEngine.playEEnforcementAnnouncement();
+                  pushNotification(
+                    `E-Tilang Sampah (${cTarget.label})`,
+                    'CCTV AI mendeteksi pembuangan sampah sembarangan — denda otomatis dicatat!',
+                    'warning'
+                  );
+                  npc.litterPhase = 'fined_paused';
+                  npc.phaseTimer = 4.6;
+                }
+              } else if (npc.litterPhase === 'fined_paused') {
+                npc.phaseTimer -= dt;
+                if (npc.handles.leftArm) npc.handles.leftArm.rotation.x = -0.9;
+                if (npc.handles.rightArm) npc.handles.rightArm.rotation.x = -0.9;
+                if (npc.phaseTimer <= 0) {
+                  npc.litterPhase = 'picking_up';
+                  npc.phaseTimer = 0.65;
+                }
+              } else if (npc.litterPhase === 'picking_up') {
+                npc.phaseTimer -= dt;
+                if (npc.handles.leftArm) npc.handles.leftArm.rotation.x = -0.45;
+                if (npc.handles.rightArm) npc.handles.rightArm.rotation.x = -0.45;
+                if (npc.bottleMesh) {
+                  const wp = suToWorld(npc.s, npc.u);
+                  npc.bottleMesh.position.set(wp.x, 0.92, wp.z);
+                }
+                if (npc.phaseTimer <= 0) {
+                  const rTarget = findNearestRvm(npc.s, npc.u);
+                  npc.targetRvm = { id: rTarget.id, s: rTarget.s, u: rTarget.u };
+                  npc.litterPhase = 'walking_to_rvm';
+                }
+              } else if (npc.litterPhase === 'walking_to_rvm' && npc.targetRvm) {
+                const sideSign = npc.targetRvm.u >= 0 ? 1 : -1;
+                const destU = sideSign * (Math.abs(npc.targetRvm.u) - 1.05);
+                const ds = npc.targetRvm.s - npc.s;
+                const inHalteZone = npc.s >= HALTE_S - 8.5 && npc.s <= HALTE_S + 8.5;
+                const desiredU = inHalteZone ? sideSign * HALTE_BYPASS_U : destU;
+                const du = desiredU - npc.u;
+                const dist = Math.hypot(ds, du);
+                if (dist > 0.75) {
+                  const stepDist = Math.min(dist, npc.speed * 1.25 * dt);
+                  npc.s += (ds / dist) * stepDist;
+                  npc.u += (du / dist) * stepDist;
+                  npc.dirSign = ds >= 0 ? 1 : -1;
+                  npc.walkPhase += stepDist * 3.5;
+                  if (npc.handles.leftLeg) npc.handles.leftLeg.rotation.x = Math.sin(npc.walkPhase) * 0.48;
+                  if (npc.handles.rightLeg) npc.handles.rightLeg.rotation.x = -Math.sin(npc.walkPhase) * 0.48;
+                  if (npc.handles.leftArm) npc.handles.leftArm.rotation.x = -0.25;
+                  if (npc.handles.rightArm) npc.handles.rightArm.rotation.x = -0.25;
+                  if (npc.bottleMesh) {
+                    const bp = suToWorld(npc.s, npc.u);
+                    npc.bottleMesh.position.set(bp.x, 0.98, bp.z);
+                  }
+                } else {
+                  if (npc.bottleMesh) npc.bottleMesh.visible = false;
+                  npc.lockedCctvId = null;
+                  npc.droppedPos = null;
+                  npc.targetRvm = null;
+                  npc.litterPhase = 'walking';
+                  npc.litterCooldown = 19.0;
+                  soundEngine.playRvmDeposit();
+                  simState.comfort = applyComfortDelta(simState.comfort, 10, roleRef.current);
+                  simState.litterRecycled += 1;
+                  pushNotification(
+                    'Pelanggar Menyetor Sampah ke RVM',
+                    'Sampah dimasukkan ke Underground Smart RVM — kenyamanan pulih (+10%).',
+                    'positive'
+                  );
+                }
+              }
+            }
+
+            if (npc.litterPhase === 'walking') {
+              npc.s += npc.dirSign * npc.speed * dt;
+              if (npc.s > 36) npc.dirSign = -1;
+              if (npc.s < -36) npc.dirSign = 1;
+              const sideSign = npc.u >= 0 ? 1 : -1;
+              const inHalteZone = npc.s >= HALTE_S - 8.5 && npc.s <= HALTE_S + 8.5;
+              const desiredU = inHalteZone
+                ? sideSign * HALTE_BYPASS_U
+                : sideSign * (npc.kind === 'blind' ? TACTILE_GUIDE_U : 10.6);
+              npc.u = THREE.MathUtils.damp(npc.u, desiredU, 4.2, dt);
+
+              npc.walkPhase += npc.speed * dt * 3.2;
+              if (npc.handles.leftLeg) npc.handles.leftLeg.rotation.x = Math.sin(npc.walkPhase) * 0.45;
+              if (npc.handles.rightLeg) npc.handles.rightLeg.rotation.x = -Math.sin(npc.walkPhase) * 0.45;
+              if (npc.handles.leftArm) npc.handles.leftArm.rotation.x = -Math.sin(npc.walkPhase) * 0.3;
+              if (npc.handles.rightArm && !npc.handles.cane) {
+                npc.handles.rightArm.rotation.x = Math.sin(npc.walkPhase) * 0.3;
+              }
+              if (npc.handles.cane) npc.handles.cane.rotation.y = Math.sin(npc.walkPhase * 0.72) * 0.26;
+              if (npc.handles.wheels) npc.handles.wheels.forEach((w) => (w.rotation.x += dt * 3));
+            }
+
+            const wp = suToWorld(npc.s, npc.u);
+            npc.handles.group.position.set(wp.x, 0.18, wp.z);
+            npc.handles.group.rotation.y = npc.dirSign === 1 ? Math.PI / 4 : -3 * Math.PI / 4;
+
+            // Lock CCTV laser cone onto offending NPC while fined
+            if (npc.lockedCctvId) {
+              const cv = world.cctvVisuals[npc.lockedCctvId];
+              if (cv) {
+                _beamTargetVec.set(wp.x, 1.25, wp.z);
+                const beamDist = cv.worldPos.distanceTo(_beamTargetVec);
+                cv.lockBeam.lookAt(_beamTargetVec);
+                cv.lockBeam.scale.set(1, 1, beamDist);
+                const flash = Math.sin(now * 0.018) > 0;
+                cv.lockBeamMat.color.setHex(flash ? 0xf43f5e : 0x38bdf8);
+                cv.lockBeam.visible = true;
+              }
+            }
+          } else if (npc.mode === 'waiting_halte' && npc.targetHalte) {
+            const bus = buses.find((b) => b.targetHalteId === npc.targetHalte);
+            const targetS = bus && bus.phase === 'docked' && bus.doorOpenProgress > 0.6 ? HALTE_S + 3.1 : HALTE_S + 0.5;
+            const targetU =
+              bus && bus.phase === 'docked' && bus.doorOpenProgress > 0.6
+                ? npc.targetHalte === 'halte_ne'
+                  ? 7.8
+                  : -7.8
+                : npc.targetHalte === 'halte_ne'
+                  ? 9.4
+                  : -9.4;
+            const ds = targetS - npc.s;
+            const du = targetU - npc.u;
+            const dist = Math.hypot(ds, du);
+            if (dist > 0.15) {
+              const stepDist = Math.min(dist, npc.speed * dt);
+              npc.s += (ds / dist) * stepDist;
+              npc.u += (du / dist) * stepDist;
+              npc.walkPhase += stepDist * 3.4;
+              if (npc.handles.leftLeg) npc.handles.leftLeg.rotation.x = Math.sin(npc.walkPhase) * 0.4;
+              if (npc.handles.rightLeg) npc.handles.rightLeg.rotation.x = -Math.sin(npc.walkPhase) * 0.4;
+              if (npc.handles.wheels) npc.handles.wheels.forEach((w) => (w.rotation.x += stepDist * 2.5));
+            }
+            const wp = suToWorld(npc.s, npc.u);
+            npc.handles.group.position.set(wp.x, 0.18, wp.z);
+            npc.handles.group.rotation.y = npc.targetHalte === 'halte_ne' ? -Math.PI / 4 : (3 * Math.PI) / 4;
+          }
+        }
+
+        // 6. Player Movement & Contextual Interactions (in 'playing')
+        if (gameStateRef.current === 'playing' && !modalOpenRef.current) {
+          let moveForward = 0;
+          let moveRight = 0;
+          if (keysHeld.has('KeyW') || keysHeld.has('ArrowUp')) moveForward += 1;
+          if (keysHeld.has('KeyS') || keysHeld.has('ArrowDown')) moveForward -= 1;
+          if (keysHeld.has('KeyD') || keysHeld.has('ArrowRight')) moveRight += 1;
+          if (keysHeld.has('KeyA') || keysHeld.has('ArrowLeft')) moveRight -= 1;
+
+          let distMoved = 0;
+          if (moveForward !== 0 || moveRight !== 0) {
+            camera.getWorldDirection(_fwd);
+            _fwd.y = 0;
+            if (_fwd.lengthSq() < 1e-4) _fwd.set(0, 0, 1);
+            _fwd.normalize();
+            _right.crossVectors(_fwd, THREE.Object3D.DEFAULT_UP).normalize();
+
+            _move.set(0, 0, 0);
+            _move.addScaledVector(_fwd, moveForward);
+            _move.addScaledVector(_right, moveRight);
+            if (_move.lengthSq() > 0) _move.normalize();
+
+            const speed = ROLE_CONFIG[roleRef.current].moveSpeed;
+            const nextX = THREE.MathUtils.clamp(simState.playerX + _move.x * speed * dt, -65, 115);
+            const nextZ = THREE.MathUtils.clamp(simState.playerZ + _move.z * speed * dt, -65, 105);
+
+            distMoved = Math.hypot(nextX - simState.playerX, nextZ - simState.playerZ);
+            simState.playerX = nextX;
+            simState.playerZ = nextZ;
+            simState.playerYaw = Math.atan2(_move.x, _move.z);
+
+            // Keep OrbitControls anchored to player movement delta
+            _camDelta.set(nextX - playerChar.group.position.x, 0, nextZ - playerChar.group.position.z);
+            camera.position.add(_camDelta);
+            controls.target.add(_camDelta);
+          }
+
+          const curSU = worldToSU(simState.playerX, simState.playerZ);
+          const onRoad = Math.abs(curSU.u) < 7.3 && Math.abs(curSU.u) > 1.3;
+          const surfaceY = onRoad ? 0.04 : 0.19;
+          playerChar.group.position.set(simState.playerX, surfaceY, simState.playerZ);
+          playerChar.group.rotation.y = simState.playerYaw;
+          animatePlayerMesh(playerChar, distMoved);
+
+          // Jaywalking safety check
+          if (simState.unsafeCrossCooldown > 0) simState.unsafeCrossCooldown -= dt;
+          const nearActiveZebra = pelicans.some(
+            (p) => Math.abs(curSU.s - p.sCenter) < 3.6 && (p.phase === 'warning' || p.phase === 'crossing')
+          );
+          if (onRoad && !nearActiveZebra && simState.unsafeCrossCooldown <= 0) {
+            simState.unsafeCrossCooldown = 5.0;
+            simState.comfort = applyComfortDelta(simState.comfort, -6, roleRef.current);
+            soundEngine.playHazardAlert();
+            pushNotification(
+              'Peringatan Keselamatan Jalan',
+              'Gunakan tombol Smart Pelican Crossing [E] sebelum menyeberang jalan!',
+              'warning'
+            );
+          }
+
+          // Determine closest interactive prompt
+          let bestPrompt: InteractablePrompt | null = null;
+          let bestDist = Infinity;
+
+          // A. Pelican Crossing buttons (NE & SW poles at zebra 1 & 2)
+          for (const p of pelicans) {
+            if (p.phase !== 'idle') continue;
+            for (const sideU of [-8.15, 8.15]) {
+              const poleS = p.sCenter - (sideU > 0 ? 1 : -1) * 2.45;
+              const dPole = Math.min(
+                Math.hypot(curSU.s - poleS, curSU.u - sideU),
+                Math.hypot(curSU.s - p.sCenter, curSU.u - sideU)
+              );
+              if (dPole < 3.6 && dPole < bestDist) {
+                bestDist = dPole;
+                bestPrompt = {
+                  id: `pelican-${p.id}`,
+                  kind: 'pelican',
+                  label: 'Tekan Tombol Smart Pelican Crossing',
+                  sublabel: 'Hentikan lalu lintas aman untuk menyeberang',
+                  targetId: p.id,
+                };
+              }
+            }
+          }
+
+          // B. Litter items & RVM
+          for (const lit of litterItems) {
+            if (lit.collected) continue;
+            const dLit = Math.hypot(curSU.s - lit.s, curSU.u - lit.u);
+            if (dLit < 3.2 && dLit < bestDist) {
+              bestDist = dLit;
+              bestPrompt = {
+                id: `litter-${lit.id}`,
+                kind: 'litter',
+                label: 'Pungut & Setor ke Underground Smart RVM',
+                sublabel: '+15 Poin RVM · Tingkatkan Kenyamanan',
+                targetId: lit.id,
+              };
+            }
+          }
+          const dRvm = Math.hypot(curSU.s - RVM_S, curSU.u - RVM_U);
+          if (dRvm < 3.2 && dRvm < bestDist) {
+            bestDist = dRvm;
+            bestPrompt = {
+              id: 'rvm-kiosk',
+              kind: 'rvm',
+              label: 'Setor Kemasan ke Smart RVM',
+              sublabel: 'Mesin daur ulang bawah tanah',
+              targetId: 'rvm',
+            };
+          }
+
+          // C. Ticket Machines at Halte NE & SW (local z = +3.85, x = -0.15)
+          const ticketLocations: Array<{ id: string; s: number; u: number }> = [
+            { id: 'tm-ne', s: HALTE_S + 3.85, u: HALTE_NE_U - 0.15 },
+            { id: 'tm-sw', s: HALTE_S - 3.85, u: HALTE_SW_U + 0.15 },
+          ];
+          for (const tm of ticketLocations) {
+            const dTm = Math.hypot(curSU.s - tm.s, curSU.u - tm.u);
+            if (dTm < 3.0 && dTm < bestDist) {
+              bestDist = dTm;
+              bestPrompt = {
+                id: tm.id,
+                kind: 'ticket_machine',
+                label: 'Gunakan Mesin Tiket Otomatis',
+                sublabel: 'Panduan suara · Pilih rute & bayar (QRIS / Kartu Pelajar / Poin RVM)',
+                targetId: tm.id,
+              };
+            }
+          }
+
+          // D. Bus Stop Officer & Mesin Pusat Bantuan at Halte NE & SW
+          const officerLocations: Array<{ id: string; s: number; u: number }> = [
+            { id: 'off-ne', s: HALTE_S - 0.75, u: HALTE_NE_U - 0.88 },
+            { id: 'off-sw', s: HALTE_S + 0.75, u: HALTE_SW_U + 0.88 },
+          ];
+          for (const off of officerLocations) {
+            const dOff = Math.hypot(curSU.s - off.s, curSU.u - off.u);
+            if (dOff < 2.8 && dOff < bestDist) {
+              bestDist = dOff;
+              bestPrompt = {
+                id: off.id,
+                kind: 'officer',
+                label: 'Bicara dengan Petugas Halte Sekolah X',
+                sublabel: 'Tanya info rute, jadwal bus, atau cara beli tiket',
+                targetId: off.id,
+              };
+            }
+          }
+
+          const helpCenterLocations: Array<{ id: string; s: number; u: number }> = [
+            { id: 'help-ne', s: HALTE_S - 2.05, u: HALTE_NE_U - 0.15 },
+            { id: 'help-sw', s: HALTE_S + 2.05, u: HALTE_SW_U + 0.15 },
+          ];
+          for (const hc of helpCenterLocations) {
+            const dHc = Math.hypot(curSU.s - hc.s, curSU.u - hc.u);
+            if (dHc < 2.8 && dHc < bestDist) {
+              bestDist = dHc;
+              bestPrompt = {
+                id: hc.id,
+                kind: 'help_center',
+                label: 'Gunakan Mesin Pusat Bantuan (Info Suara)',
+                sublabel: 'Dengarkan pengumuman jadwal bus & panduan suara ID',
+                targetId: hc.id,
+              };
+            }
+          }
+
+          // E. Bus Level Boarding at Platform Screen Doors
+          for (const b of buses) {
+            if (b.phase !== 'docked' || b.doorOpenProgress < 0.55) continue;
+            const doorS = b.targetHalteId === 'halte_ne' ? HALTE_S - 3.1 : HALTE_S + 3.1;
+            const doorU = b.targetHalteId === 'halte_ne' ? 7.9 : -7.9;
+            const dDoor = Math.hypot(curSU.s - doorS, curSU.u - doorU);
+            if (dDoor < 3.6 && dDoor < bestDist) {
+              bestDist = dDoor;
+              bestPrompt = {
+                id: `board-${b.id}`,
+                kind: 'bus_board',
+                label: `Naik Bus ${b.corridor} (${b.routeName})`,
+                sublabel: simState.ticket ? 'Akses Zero-Gap · Tiket Siap' : 'Perlu tiket dari Mesin Tiket',
+                targetId: b.id,
+              };
+            }
+          }
+
+          simState.activePrompt = bestPrompt;
+
+          // Smooth third-person camera follow & preset support
+          if (simState.cameraPreset === 'overview') {
+            _targetFocus.set(32, 1.5, 34);
+            _desiredCamPos.set(-54, 72, -52);
+            controls.target.lerp(_targetFocus, 1 - Math.exp(-3.5 * dt));
+            camera.position.lerp(_desiredCamPos, 1 - Math.exp(-3.5 * dt));
+          } else {
+            _targetFocus.set(simState.playerX, 1.35, simState.playerZ);
+            controls.target.lerp(_targetFocus, 1 - Math.exp(-8 * dt));
+          }
+          controls.update();
+        } else if (gameStateRef.current === 'title') {
+          // Scenic Live World Camera Tour around Kawasan Sekolah X
+          simState.titleOrbitAngle += dt * 0.14;
+          const r = 34;
+          camera.position.set(
+            Math.cos(simState.titleOrbitAngle) * r - 4,
+            19,
+            Math.sin(simState.titleOrbitAngle) * r + 2
+          );
+          controls.target.set(2, 1.5, 2);
+          controls.update();
+        }
+      }
+
+      renderer.render(scene, camera);
+
+      simState.hudEmitAccum += dt;
+      const hasActiveFine = npcs.some((n) => n.litterPhase !== 'walking');
+      if (simState.hudEmitAccum >= (hasActiveFine ? 0.08 : 0.14)) {
+        simState.hudEmitAccum = 0;
+        emitHud();
+      }
+
+      if (isSoftwareGl) {
+        afterDraw(tick);
+      } else {
+        frameId = requestAnimationFrame(tick);
+      }
+    };
+
+    if (isSoftwareGl) {
+      afterDraw(tick);
+    } else {
+      frameId = requestAnimationFrame(tick);
+    }
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearInputs);
+      document.removeEventListener('visibilitychange', clearInputs);
+      window.removeEventListener('resize', onResize);
+      controls.dispose();
+      world.dispose();
+      renderer.dispose();
+      if (canvas.parentElement === container) {
+        container.removeChild(canvas);
+      }
+    };
+  }, []);
+
+  return <div ref={mountRef} className="w-full h-full relative" />;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Walkable Transit: Sekolah X 3D Simulation",
+  "description": "Simulasi 3D mobilitas perkotaan inklusif dan transportasi cerdas di kawasan Sekolah X dengan Three.js.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
