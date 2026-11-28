@@ -20,6 +20,8 @@ export const SQRT1_2 = Math.SQRT1_2;
  */
 export const ROAD_HALF_WIDTH = 7.6;
 export const MEDIAN_HALF_WIDTH = 1.2;
+export const WIDE_MEDIAN_U = 9.6;
+export const WIDE_MEDIAN_HALF_WIDTH = 1.0;
 export const SIDEWALK_INNER_U = 7.6;
 export const SIDEWALK_OUTER_U = 14.5; // Expanded sidewalk leaves 4.08m clear promenade behind Halte!
 export const TACTILE_GUIDE_U = 9.15;
@@ -27,14 +29,27 @@ export const HALTE_BYPASS_U = 12.45;
 export const BOLLARD_U = 8.42; // Strictly on top of sidewalk edge, inside drainage grating
 
 export const ZEBRA_1_S = -4.5;
-export const ZEBRA_2_S = 24.0;
+export const ZEBRA_2_S = 68.5;
 export const ZEBRA_HALF_LEN = 2.2;
 export const STOP_LINE_OFFSET = 4.5; // stop line is 4.5m upstream of zebra center
 
-export const HALTE_S = 7.5;
-export const HALTE_NE_U = 10.2;
+export const WIDEN_S_START = -26.0;
+export const WIDEN_S_FLAT_START = -14.0;
+export const WIDEN_S_FLAT_END = 132.0;
+export const WIDEN_S_END = 142.0;
+export const WIDEN_NE_INNER_U = 17.6;
+export const WIDEN_NE_OUTER_U = 24.5;
+export const NE_TACTILE_WIDE_U = 19.15;
+export const NE_BOLLARD_WIDE_U = 18.42;
+export const NE_HALTE_BYPASS_U = 22.45;
+export const SCHOOL_U_SHIFT = 10.0;
+
+export const HALTE_NE_S = 7.5;
+export const HALTE_S = HALTE_NE_S;
+export const HALTE_SW_S = 44.5;
+export const HALTE_NE_U = 20.2; // On widened NE sidewalk alongside flat bus lane
 export const HALTE_SW_U = -10.2;
-export const HALTE_BUS_STOP_NE_U = 6.25;
+export const HALTE_BUS_STOP_NE_U = 16.25; // Flat right-side ground bus lane next to Halte Sekolah X
 export const HALTE_BUS_STOP_SW_U = -6.25;
 
 export const JALAN_PEMBANGUNAN_Z = 60.0;
@@ -42,11 +57,15 @@ export const OVERPASS_S = JALAN_PEMBANGUNAN_Z * Math.SQRT2; // ~84.85, intersect
 
 export const SCHOOL_GATE_S = -10.0;
 export const RVM_S = 17.5;
-export const RVM_U = 13.4;
+export const RVM_U = 23.4;
 
 export const ROAD_S_MIN = -110;
-export const ROAD_S_MAX = 135;
-export const ROAD_VISUAL_HALF_LEN = 300;
+export const ROAD_S_MAX = 146;
+export const ROAD_VISUAL_HALF_LEN = 480;
+
+export function getNeGroundLaneOffset(_s: number): number {
+  return SCHOOL_U_SHIFT;
+}
 
 /** Full-corridor dense bollard zones along both sides of Jalan Pendidikan (openings at crossings, halte bay, side roads, Citra Bakti & Jalan Pembangunan) */
 export const BOLLARD_ZONE_SPECS: Array<{
@@ -56,18 +75,17 @@ export const BOLLARD_ZONE_SPECS: Array<{
   sMax: number;
   u?: number;
 }> = [
-  { id: 'bollard_ne_north', side: 'ne', sMin: -54.0, sMax: -7.5 },
-  { id: 'bollard_ne_mid', side: 'ne', sMin: -1.5, sMax: 1.4 },
-  { id: 'bollard_ne_south', side: 'ne', sMin: 13.6, sMax: 21.0 },
-  { id: 'bollard_ne_far', side: 'ne', sMin: 27.0, sMax: 50.5 }, // Stops before Jalan Citra Bakti T-junction (~52.6)
-  { id: 'bollard_ne_gap', side: 'ne', sMin: 74.8, sMax: 81.8 }, // Clean corridor gap between Citra Bakti (73.2) & Jalan Pembangunan (83.4)
-  { id: 'bollard_ne_overpass', side: 'ne', sMin: 105.0, sMax: 118.0 }, // Resumes south of Jalan Pembangunan (103.2)
+  { id: 'bollard_ne_north', side: 'ne', sMin: -46.0, sMax: -14.5, u: NE_BOLLARD_WIDE_U },
+  { id: 'bollard_ne_gate_n', side: 'ne', sMin: -13.0, sMax: -7.5, u: NE_BOLLARD_WIDE_U },
+  { id: 'bollard_ne_mid', side: 'ne', sMin: -1.5, sMax: 1.4, u: NE_BOLLARD_WIDE_U },
+  { id: 'bollard_ne_south', side: 'ne', sMin: 13.6, sMax: 42.2, u: NE_BOLLARD_WIDE_U }, // Continuous along NE sidewalk up to Citra Bakti west sidewalk (s~43.0)
+  { id: 'bollard_ne_gap', side: 'ne', sMin: 77.6, sMax: 84.5, u: NE_BOLLARD_WIDE_U }, // Clean corridor gap between Citra Bakti (76.96) & Jalan Pembangunan (85.48)
+  { id: 'bollard_ne_overpass', side: 'ne', sMin: 120.2, sMax: 145.0, u: NE_BOLLARD_WIDE_U }, // Continues south of Jalan Pembangunan (119.42)
   { id: 'bollard_sw_far_north', side: 'sw', sMin: -54.0, sMax: -27.5 }, // Stops before sec_sw_cross (-26..-18)
   { id: 'bollard_sw_north', side: 'sw', sMin: -16.5, sMax: -7.5 }, // Resumes after sec_sw_cross
-  { id: 'bollard_sw_mid', side: 'sw', sMin: -1.5, sMax: 1.4 },
-  { id: 'bollard_sw_south', side: 'sw', sMin: 13.6, sMax: 21.0 },
-  { id: 'bollard_sw_mid2', side: 'sw', sMin: 37.5, sMax: 48.0, u: -18.42 }, // Widened SW curb north of Jalan Pembangunan
-  { id: 'bollard_sw_overpass', side: 'sw', sMin: 86.0, sMax: 118.0, u: -18.42 }, // Widened SW curb south of Jalan Pembangunan
+  { id: 'bollard_sw_mid', side: 'sw', sMin: -1.5, sMax: 37.5 }, // Continuous up to moved Halte Seberang north end (39.0)
+  { id: 'bollard_sw_south', side: 'sw', sMin: 51.5, sMax: 59.0 }, // Resumes south of moved Halte Seberang, stops before Jalan Pembangunan / Zebra 2
+  { id: 'bollard_sw_overpass', side: 'sw', sMin: 95.0, sMax: 118.0 }, // Resumes south of Jalan Pembangunan (93.40)
 ];
 
 export const RVM_ZONE_SPECS: Array<{
@@ -77,12 +95,12 @@ export const RVM_ZONE_SPECS: Array<{
   u: number;
   label: string;
 }> = [
-  { id: 'rvm-ne-north', side: 'ne', s: -26.0, u: RVM_U, label: 'RVM Koridor Utara' },
+  { id: 'rvm-ne-north', side: 'ne', s: -28.5, u: RVM_U, label: 'RVM Koridor Utara' },
   { id: 'rvm-ne-main', side: 'ne', s: RVM_S, u: RVM_U, label: 'RVM Utama Sekolah X' },
-  { id: 'rvm-ne-south', side: 'ne', s: 34.0, u: RVM_U, label: 'RVM Selatan Sekolah X' },
-  { id: 'rvm-sw-north', side: 'sw', s: -34.0, u: -RVM_U, label: 'RVM Seberang Utara' },
-  { id: 'rvm-sw-south', side: 'sw', s: 17.5, u: -RVM_U, label: 'RVM Seberang Halte' },
-  { id: 'rvm-sw-far', side: 'sw', s: 98.0, u: -23.4, label: 'RVM Seberang Selatan' },
+  { id: 'rvm-ne-south', side: 'ne', s: 32.0, u: RVM_U, label: 'RVM Selatan Sekolah X' },
+  { id: 'rvm-sw-north', side: 'sw', s: -34.0, u: -13.4, label: 'RVM Seberang Utara' },
+  { id: 'rvm-sw-south', side: 'sw', s: 17.5, u: -13.4, label: 'RVM Seberang Halte' },
+  { id: 'rvm-sw-far', side: 'sw', s: 100.0, u: -13.4, label: 'RVM Seberang Selatan' },
 ];
 
 export const CCTV_ZONE_SPECS: Array<{
@@ -92,17 +110,17 @@ export const CCTV_ZONE_SPECS: Array<{
   u: number;
   label: string;
 }> = [
-  { id: 'cctv-ne-far-n', side: 'ne', s: -36.0, u: 13.85, label: 'Koridor Utara' },
-  { id: 'cctv-ne-north', side: 'ne', s: -23.0, u: 13.85, label: 'Area RVM Utara' },
-  { id: 'cctv-gate', side: 'ne', s: -10.5, u: 13.85, label: 'Gerbang Sekolah X' },
-  { id: 'cctv-mid', side: 'ne', s: -0.6, u: 13.85, label: 'Trotoar Tengah' },
-  { id: 'cctv-halte-ne', side: 'ne', s: 12.6, u: 13.85, label: 'Halte Sekolah X (Utara)' },
-  { id: 'cctv-rvm', side: 'ne', s: 17.5, u: 13.85, label: 'Area Smart RVM' },
-  { id: 'cctv-ne-south', side: 'ne', s: 38.0, u: 13.85, label: 'Simpang Citra Bakti' },
+  { id: 'cctv-ne-far-n', side: 'ne', s: -38.0, u: 23.85, label: 'Koridor Utara' },
+  { id: 'cctv-ne-north', side: 'ne', s: -28.0, u: 23.85, label: 'Area RVM Utara' },
+  { id: 'cctv-gate', side: 'ne', s: -6.35, u: 23.85, label: 'Gerbang Sekolah X' },
+  { id: 'cctv-mid', side: 'ne', s: -0.6, u: 23.85, label: 'Trotoar Tengah' },
+  { id: 'cctv-halte-ne', side: 'ne', s: 12.6, u: 23.85, label: 'Halte Sekolah X (Utara)' },
+  { id: 'cctv-rvm', side: 'ne', s: 17.5, u: 23.85, label: 'Area Smart RVM' },
+  { id: 'cctv-ne-south', side: 'ne', s: 36.0, u: 23.85, label: 'Simpang Citra Bakti' },
   { id: 'cctv-sw-far-n', side: 'sw', s: -32.0, u: -13.85, label: 'Seberang Utara' },
   { id: 'cctv-zebra-sw', side: 'sw', s: -4.5, u: -13.85, label: 'Pelican Crossing Seberang' },
-  { id: 'cctv-halte-sw', side: 'sw', s: 12.6, u: -13.85, label: 'Halte Sekolah X (Seberang)' },
-  { id: 'cctv-sw-south', side: 'sw', s: 96.0, u: -23.85, label: 'Seberang Selatan' },
+  { id: 'cctv-halte-sw', side: 'sw', s: 49.5, u: -13.85, label: 'Halte Sekolah X (Seberang)' },
+  { id: 'cctv-sw-south', side: 'sw', s: 98.0, u: -13.85, label: 'Seberang Selatan' },
 ];
 
 export function findNearestRvm(s: number, u: number): (typeof RVM_ZONE_SPECS)[number] {
@@ -169,14 +187,14 @@ export interface RoadSegmentSpec {
   sidewalkWidth: number;
 }
 
-// Jalan Citra Bakti origin sits directly at its T-junction on Jalan Pendidikan (s = 72.0, u = 0 => (50.91, 50.91)),
-// running continuously northward along the eastern boundary of Sekolah X all the way to lz = -360.
-export const CITRA_JUNCTION_S = 72.0;
-const citraOrigin = suToWorld(CITRA_JUNCTION_S, 0);
+// Jalan Citra Bakti merges directly into the widened NE flat bus-lane road (s = 60.0, u = 17.6 => (54.87, 29.98)),
+// running continuously northward along the eastern boundary of Sekolah X all the way to lz = -480.
+export const CITRA_JUNCTION_S = 60.0;
+const citraOrigin = suToWorld(CITRA_JUNCTION_S, WIDEN_NE_INNER_U);
 export const CITRA_GROUP_X = citraOrigin.x;
 export const CITRA_GROUP_Z = citraOrigin.z;
-export const CITRA_GROUP_ROT_Y = 0.04;
-export const CITRA_Z_MIN = -360.0;
+export const CITRA_GROUP_ROT_Y = 0.0;
+export const CITRA_Z_MIN = -480.0;
 export const CITRA_Z_MAX = 0.0;
 
 export function citraLocalToWorld(lx: number, lz: number): { x: number; z: number } {
@@ -195,48 +213,44 @@ const citraEnd = citraLocalToWorld(0, CITRA_Z_MAX);
 
 // Secondary neighborhood streets creating a complete edge-to-edge urban grid matching Gambar II.1
 // Every side road extends cleanly up to the main road asphalt curb line (0 curb-wall blockages)
-const swDiagA = suToWorld(-260, -48);
-const swDiagB = suToWorld(220, -48);
-const nwCrossA = suToWorld(-88, -140);
+const swDiagA = suToWorld(-440, -48);
+const swDiagB = suToWorld(440, -48);
+const nwCrossA = suToWorld(-88, -320);
 const nwCrossB = suToWorld(-88, -7.6);
-const swCrossA = suToWorld(-22, -140);
+const swCrossA = suToWorld(-22, -320);
 const swCrossB = suToWorld(-22, -7.6);
-const northWedgeStart = suToWorld(7.6 - 56 * Math.SQRT2, 7.6); // z = -56 at Jalan Pendidikan NE curb
-const northWedgeEnd = { x: citraLocalToWorld(-7.0, -107.0).x, z: -56.0 };
+const northWedgeEdge = suToWorld(WIDEN_NE_INNER_U - 56 * Math.SQRT2, WIDEN_NE_INNER_U); // z = -56 at extended Jalan Pendidikan NE curb
+const northWedgeStart = { x: northWedgeEdge.x - 3.6, z: northWedgeEdge.z };
+const northWedgeEnd = { x: CITRA_GROUP_X - 7.0, z: -56.0 };
 
 export const SECONDARY_ROAD_SEGMENTS: RoadSegmentSpec[] = [
-  // SW & NW parallel secondary avenue (visible on left side of Gambar II.1)
+  // SW & NW parallel secondary avenue
   { id: 'sec_sw_diag', ax: swDiagA.x, az: swDiagA.z, bx: swDiagB.x, bz: swDiagB.z, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
   // SW & NW cross connectors into Jalan Pendidikan (flush to u = -7.6 curb)
   { id: 'sec_nw_cross', ax: nwCrossA.x, az: nwCrossA.z, bx: nwCrossB.x, bz: nwCrossB.z, roadHalfWidth: 3.4, sidewalkWidth: 1.2 },
   { id: 'sec_sw_cross', ax: swCrossA.x, az: swCrossA.z, bx: swCrossB.x, bz: swCrossB.z, roadHalfWidth: 3.4, sidewalkWidth: 1.2 },
   // NE dense urban district grid east of Jalan Citra Bakti (flush to Jalan Citra Bakti east curb lx = +7.0)
-  { id: 'sec_ne_ew_1', ax: citraLocalToWorld(7.0, -63.0).x, az: -12, bx: 290, bz: -12, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
-  { id: 'sec_ne_ew_2', ax: citraLocalToWorld(7.0, -113.0).x, az: -62, bx: 290, bz: -62, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
-  { id: 'sec_ne_ew_3', ax: citraLocalToWorld(7.0, -173.0).x, az: -122, bx: 290, bz: -122, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
-  { id: 'sec_ne_ns_1', ax: 108, az: -290, bx: 108, bz: JALAN_PEMBANGUNAN_Z - 7.0, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
-  { id: 'sec_ne_ns_2', ax: 168, az: -290, bx: 168, bz: JALAN_PEMBANGUNAN_Z - 7.0, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
-  // North wedge street north of Sekolah X connecting Jalan Pendidikan (NE curb) to Jalan Citra Bakti (west curb)
+  { id: 'sec_ne_ew_1', ax: CITRA_GROUP_X + 7.0, az: -12, bx: 460, bz: -12, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_ne_ew_2', ax: CITRA_GROUP_X + 7.0, az: -62, bx: 460, bz: -62, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_ne_ew_3', ax: CITRA_GROUP_X + 7.0, az: -122, bx: 460, bz: -122, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_ne_ns_1', ax: 118, az: -460, bx: 118, bz: JALAN_PEMBANGUNAN_Z - 7.0, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_ne_ns_2', ax: 178, az: -460, bx: 178, bz: JALAN_PEMBANGUNAN_Z - 7.0, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  // North wedge street north of Sekolah X connecting extended Jalan Pendidikan (NE curb) to Jalan Citra Bakti (west curb)
   { id: 'sec_north_wedge', ax: northWedgeStart.x, az: northWedgeStart.z, bx: northWedgeEnd.x, bz: northWedgeEnd.z, roadHalfWidth: 3.4, sidewalkWidth: 1.2 },
-  // SE & SW southern neighborhood grid south of Jalan Pembangunan
-  { id: 'sec_south_ew_1', ax: -290, az: 98, bx: 290, bz: 98, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
-  { id: 'sec_south_ew_2', ax: -290, az: 158, bx: 290, bz: 158, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
-  { id: 'sec_south_ns_w', ax: -62, az: JALAN_PEMBANGUNAN_Z + 7.0, bx: -62, bz: 290, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
-  { id: 'sec_south_ns_e', ax: 112, az: JALAN_PEMBANGUNAN_Z + 7.0, bx: 112, bz: 290, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  // SE & SW southern neighborhood grid south of Jalan Pembangunan (tucked flush under Jalan Pendidikan diagonal curbs!)
+  { id: 'sec_south_ew_1_w', ax: -460, az: 98, bx: (98 + 3.8) - 7.6 * Math.SQRT2, bz: 98, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_south_ew_1_e', ax: (98 - 3.8) + WIDEN_NE_INNER_U * Math.SQRT2, az: 98, bx: 460, bz: 98, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_south_ew_2_w', ax: -460, az: 158, bx: (158 + 3.8) - 7.6 * Math.SQRT2, bz: 158, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_south_ew_2_e', ax: (158 - 3.8) + WIDEN_NE_INNER_U * Math.SQRT2, az: 158, bx: 460, bz: 158, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_south_ns_w', ax: -62, az: JALAN_PEMBANGUNAN_Z + 7.0, bx: -62, bz: 460, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_south_ns_e', ax: 122, az: JALAN_PEMBANGUNAN_Z + 7.0, bx: 122, bz: 460, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
 ];
 
-export const WIDEN_S_START = 27.0;
-export const WIDEN_S_FLAT_START = 36.0;
-export const WIDEN_S_FLAT_END = 122.0;
-export const WIDEN_S_END = 134.0;
-export const WIDEN_SW_INNER_U = -17.6;
-export const WIDEN_SW_OUTER_U = -24.5;
-
-export const LAYANG_U = -13.0;
-export const LAYANG_S_RAMP_N0 = 37.0;
-export const LAYANG_S_DECK_N = 54.0;
-export const LAYANG_S_DECK_S = 92.0;
-export const LAYANG_S_RAMP_S1 = 112.0;
+export const LAYANG_U = 4.5; // Overpass half between u=0 center line and the u=9.6 green grass median
+export const LAYANG_S_DECK_N = -ROAD_VISUAL_HALF_LEN;
+export const LAYANG_S_RAMP_N0 = LAYANG_S_DECK_N;
+export const LAYANG_S_DECK_S = 108.0;
+export const LAYANG_S_RAMP_S1 = 128.0;
 export const LAYANG_DECK_Y = 6.67;
 
 const layangStart = suToWorld(LAYANG_S_RAMP_N0, LAYANG_U);
@@ -247,9 +261,9 @@ export function getJalanLayangPose(
   u: number,
   dirSign: 1 | -1
 ): { y: number; pitchX: number } {
-  // Ground road half (u in [-7.6, +7.6]) stays 100% flat alongside the overpass ramp;
-  // only the widened SW overpass half (u in [-17.0, -9.0]) elevates over Jalan Pembangunan.
-  if (u > -9.0 || u < -17.0) {
+  // Only the Jalan Layang strip (u in [0.7, 8.3]) elevates;
+  // Right-side Halte ground road (u in [10.7, 17.6]) and SW lanes stay 100% flat!
+  if (u < 0.7 || u > 8.3) {
     return { y: 0.03, pitchX: 0 };
   }
   const rampLenN = LAYANG_S_DECK_N - LAYANG_S_RAMP_N0;
@@ -257,7 +271,7 @@ export function getJalanLayangPose(
   if (s >= LAYANG_S_DECK_N && s <= LAYANG_S_DECK_S) {
     return { y: LAYANG_DECK_Y + 0.02, pitchX: 0 };
   }
-  if (s > LAYANG_S_RAMP_N0 && s < LAYANG_S_DECK_N) {
+  if (rampLenN > 0.01 && s > LAYANG_S_RAMP_N0 && s < LAYANG_S_DECK_N) {
     const t = (s - LAYANG_S_RAMP_N0) / rampLenN;
     const angle = Math.atan2(LAYANG_DECK_Y - 0.03, rampLenN);
     return {
@@ -265,7 +279,7 @@ export function getJalanLayangPose(
       pitchX: dirSign === 1 ? -angle : angle,
     };
   }
-  if (s > LAYANG_S_DECK_S && s < LAYANG_S_RAMP_S1) {
+  if (rampLenS > 0.01 && s > LAYANG_S_DECK_S && s < LAYANG_S_RAMP_S1) {
     const t = (LAYANG_S_RAMP_S1 - s) / rampLenS;
     const angle = Math.atan2(LAYANG_DECK_Y - 0.03, rampLenS);
     return {
@@ -343,10 +357,9 @@ export function isPointClearOfAllRoads(x: number, z: number, bufferRadius = 3.0)
   }
   const su = worldToSU(x, z);
   if (
-    su.s >= WIDEN_S_START - bufferRadius &&
-    su.s <= WIDEN_S_END + bufferRadius &&
-    su.u <= 0 &&
-    su.u >= WIDEN_SW_OUTER_U - bufferRadius
+    Math.abs(su.s) <= ROAD_VISUAL_HALF_LEN + bufferRadius &&
+    su.u >= 0 &&
+    su.u <= WIDEN_NE_OUTER_U + bufferRadius
   ) {
     return false;
   }
@@ -618,12 +631,19 @@ export function stepVehicles(
     if (v.s > ROAD_S_MAX) v.s = ROAD_S_MIN;
     if (v.s < ROAD_S_MIN) v.s = ROAD_S_MAX;
 
+    // NE ground lane tracking alongside the widened Halte Sekolah X corridor (avoiding Jalan Layang at u = 5.5)
+    if (v.baseU > 0 && (!v.isViolator || v.violatorState === 'cruising' || v.violatorState === 'cooldown')) {
+      v.u = v.baseU + getNeGroundLaneOffset(v.s);
+    }
+
     // Motorcycle illegal sidewalk encroachment logic
     if (v.kind === 'motorcycle' && v.isViolator) {
+      const curbTargetU = 17.6 + 1.0; // NE widened sidewalk curb around Halte Sekolah X
+      const groundLaneU = v.baseU + getNeGroundLaneOffset(v.s);
       if (v.violatorState === 'cruising') {
         v.violatorCooldown -= dt;
         // Start encroaching near Sekolah X NE sidewalk bollards if moving and not near zebra stop
-        if (v.violatorCooldown <= 0 && v.s > -28 && v.s < 28 && v.speed > 2.0) {
+        if (v.violatorCooldown <= 0 && v.s > -12 && v.s < 28 && v.speed > 2.0) {
           const matchingBollard = bollards.find(
             (b) => b.side === 'ne' && v.s >= b.sMin - 1.5 && v.s <= b.sMax + 1.5
           );
@@ -633,12 +653,12 @@ export function stepVehicles(
           }
         }
       } else if (v.violatorState === 'encroaching') {
-        // Veer toward NE sidewalk (u -> 8.6)
-        v.u = Math.min(8.6, v.u + 2.4 * dt);
+        // Veer toward widened NE sidewalk (u -> 18.6)
+        v.u = Math.min(curbTargetU, v.u + 2.4 * dt);
         // Check sensor profile trigger against dense bollard zone
         for (const b of bollards) {
           if (b.side !== 'ne') continue;
-          if (v.s >= b.sMin - 1.2 && v.s <= b.sMax + 1.2 && v.u >= 7.1) {
+          if (v.s >= b.sMin - 1.2 && v.s <= b.sMax + 1.2 && v.u >= b.u - 1.3) {
             if (b.alarmTimer <= 0.1) {
               newlyTriggeredBollards.push(b.id);
             }
@@ -649,15 +669,14 @@ export function stepVehicles(
             break;
           }
         }
-        // Fallback if passed bollard zone
-        if (v.u >= 8.55 && v.violatorState === 'encroaching') {
+        if (v.u >= curbTargetU - 0.05 && v.violatorState === 'encroaching') {
           v.violatorState = 'repelled';
         }
       } else if (v.violatorState === 'repelled') {
-        // Forced back onto carriageway lane
-        v.u = Math.max(v.baseU, v.u - 3.6 * dt);
-        if (Math.abs(v.u - v.baseU) < 0.08) {
-          v.u = v.baseU;
+        // Forced back onto flat NE ground carriageway lane
+        v.u = Math.max(groundLaneU, v.u - 3.6 * dt);
+        if (Math.abs(v.u - groundLaneU) < 0.08) {
+          v.u = groundLaneU;
           v.violatorState = 'cooldown';
           v.violatorCooldown = 14.0;
           v.targetBollardId = null;
@@ -710,7 +729,7 @@ export function stepBus(
 ): { justDocked: boolean; justOpenedDoors: boolean } {
   let justDocked = false;
   let justOpenedDoors = false;
-  const targetS = HALTE_S;
+  const targetS = bus.targetHalteId === 'halte_sw' ? HALTE_SW_S : HALTE_NE_S;
   const distToHalte = (targetS - bus.s) * bus.dirSign;
 
   if (bus.phase === 'cruising') {
@@ -777,17 +796,21 @@ export function stepBus(
     }
   }
 
-  // Loop along Jalan Pendidikan
+  // Loop along Jalan Pendidikan and track widened NE bus lane at Halte Sekolah X
   if (bus.s > ROAD_S_MAX) bus.s = ROAD_S_MIN;
   if (bus.s < ROAD_S_MIN) bus.s = ROAD_S_MAX;
+  if (bus.targetHalteId === 'halte_ne') {
+    bus.u = 6.25 + getNeGroundLaneOffset(bus.s);
+  }
 
   return { justDocked, justOpenedDoors };
 }
 
 export function computeBusEtaSeconds(bus: BusState): number {
   if (bus.phase === 'docked') return 0;
+  const targetS = bus.targetHalteId === 'halte_sw' ? HALTE_SW_S : HALTE_NE_S;
   const span = ROAD_S_MAX - ROAD_S_MIN;
-  let dist = (HALTE_S - bus.s) * bus.dirSign;
+  let dist = (targetS - bus.s) * bus.dirSign;
   if (dist < 0) dist += span;
   const effectiveSpeed = Math.max(4.5, bus.speed || bus.maxSpeed * 0.8);
   return Math.max(1, Math.round(dist / effectiveSpeed));

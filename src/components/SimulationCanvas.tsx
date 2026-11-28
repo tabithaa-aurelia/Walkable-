@@ -15,15 +15,20 @@ import {
   findNearestRvm,
   getJalanLayangPose,
   getLightingForTime,
+  getNeGroundLaneOffset,
   HALTE_BUS_STOP_NE_U,
   HALTE_BUS_STOP_SW_U,
   HALTE_BYPASS_U,
+  HALTE_NE_S,
   HALTE_NE_U,
-  HALTE_S,
+  HALTE_SW_S,
   HALTE_SW_U,
-  LAYANG_S_RAMP_N0,
+  LAYANG_S_DECK_N,
   LAYANG_S_RAMP_S1,
+  NE_HALTE_BYPASS_U,
+  NE_TACTILE_WIDE_U,
   purchaseTicket,
+  ROAD_HALF_WIDTH,
   ROAD_S_MAX,
   ROAD_S_MIN,
   ROLE_CONFIG,
@@ -37,6 +42,12 @@ import {
   suToWorld,
   TACTILE_GUIDE_U,
   triggerPelican,
+  WIDE_MEDIAN_HALF_WIDTH,
+  WIDE_MEDIAN_U,
+  WIDEN_S_END,
+  WIDEN_S_FLAT_END,
+  WIDEN_S_FLAT_START,
+  WIDEN_S_START,
   worldToSU,
   ZEBRA_1_S,
   ZEBRA_2_S,
@@ -66,6 +77,8 @@ import {
   buildSekolahXWorld,
   buildVehicleMesh,
   type CharacterHandles,
+  type PiezoTileVisual,
+  type StreetLampVisual,
 } from '../game/worldBuilder';
 
 export interface SimulationApi {
@@ -128,6 +141,8 @@ const _targetFocus = new THREE.Vector3();
 const _desiredCamPos = new THREE.Vector3();
 const _projVec = new THREE.Vector3();
 const _beamTargetVec = new THREE.Vector3();
+const _piezoBaseEmissive = new THREE.Color(0xfde047);
+const _piezoBoostEmissive = new THREE.Color(0xe0f2fe);
 
 function detectSoftwareGl(): boolean {
   try {
@@ -229,7 +244,7 @@ export function SimulationCanvas({
     const scene = new THREE.Scene();
     const initLighting = getLightingForTime(timeOfDayRef.current);
     scene.background = new THREE.Color(initLighting.skyColor);
-    scene.fog = new THREE.FogExp2(initLighting.fogColor, 0.0028);
+    scene.fog = new THREE.FogExp2(initLighting.fogColor, 0.0042);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -239,7 +254,7 @@ export function SimulationCanvas({
       52,
       (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
       0.6,
-      760
+      920
     );
     camera.position.set(-22, 24, -20);
 
@@ -284,7 +299,7 @@ export function SimulationCanvas({
     scene.add(world.worldGroup);
 
     // Simulation Mutable State
-    const spawnPos = suToWorld(SCHOOL_GATE_S, TACTILE_GUIDE_U + 0.8);
+    const spawnPos = suToWorld(SCHOOL_GATE_S, NE_TACTILE_WIDE_U + 0.8);
     const simState = {
       comfort: 74,
       rvmPoints: 10,
@@ -342,12 +357,12 @@ export function SimulationCanvas({
       alertTimer: 0,
     }));
 
-    // Litter collectibles near RVM & Sekolah X sidewalk
+    // Litter collectibles near RVM & widened Sekolah X sidewalk
     const litterItems: LitterItem[] = [
-      { id: 'lit-1', s: 14.5, u: 10.6, collected: false, respawnTimer: 0, kind: 'bottle' },
-      { id: 'lit-2', s: 19.2, u: 10.1, collected: false, respawnTimer: 0, kind: 'can' },
-      { id: 'lit-3', s: -12.0, u: 11.1, collected: false, respawnTimer: 0, kind: 'bottle' },
-      { id: 'lit-4', s: 1.5, u: 10.8, collected: false, respawnTimer: 0, kind: 'can' },
+      { id: 'lit-1', s: 14.5, u: 20.6, collected: false, respawnTimer: 0, kind: 'bottle' },
+      { id: 'lit-2', s: 19.2, u: 20.1, collected: false, respawnTimer: 0, kind: 'can' },
+      { id: 'lit-3', s: -12.0, u: 21.1, collected: false, respawnTimer: 0, kind: 'bottle' },
+      { id: 'lit-4', s: 1.5, u: 20.8, collected: false, respawnTimer: 0, kind: 'can' },
     ];
     for (const item of litterItems) {
       const m = buildLitterMesh(item.kind);
@@ -357,15 +372,15 @@ export function SimulationCanvas({
       scene.add(m);
     }
 
-    // Autonomous Vehicles (Cars + Motorcycles, with 2 scripted sidewalk-violator motorcycles)
+    // Autonomous Vehicles (Left-hand traffic: +s forward on left NE ground road, -s toward camera on right SW road)
     const vehicles: VehicleState[] = [
-      { id: 'car-1', kind: 'car', dirSign: 1, s: -38, u: -3.0, baseU: -3.0, speed: 9.5, maxSpeed: 10.0, colorHex: 0xf8fafc, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
-      { id: 'car-2', kind: 'car', dirSign: 1, s: -16, u: -3.0, baseU: -3.0, speed: 9.0, maxSpeed: 9.5, colorHex: 0x3b82f6, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
-      { id: 'car-3', kind: 'car', dirSign: -1, s: 42, u: 3.0, baseU: 3.0, speed: 9.5, maxSpeed: 10.2, colorHex: 0xef4444, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
-      { id: 'car-4', kind: 'car', dirSign: -1, s: 12, u: 3.0, baseU: 3.0, speed: 8.8, maxSpeed: 9.4, colorHex: 0xeab308, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
-      { id: 'moto-v1', kind: 'motorcycle', dirSign: -1, s: 30, u: 5.8, baseU: 5.8, speed: 9.5, maxSpeed: 10.0, colorHex: 0xdc2626, isViolator: true, violatorState: 'cruising', violatorCooldown: 3.5, targetBollardId: null },
-      { id: 'moto-v2', kind: 'motorcycle', dirSign: -1, s: -6, u: 5.8, baseU: 5.8, speed: 9.2, maxSpeed: 9.8, colorHex: 0xf97316, isViolator: true, violatorState: 'cruising', violatorCooldown: 9.0, targetBollardId: null },
-      { id: 'moto-3', kind: 'motorcycle', dirSign: 1, s: 10, u: -5.4, baseU: -5.4, speed: 9.0, maxSpeed: 9.8, colorHex: 0x0ea5e9, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
+      { id: 'car-1', kind: 'car', dirSign: -1, s: 44, u: -2.7, baseU: -2.7, speed: 9.5, maxSpeed: 10.0, colorHex: 0xf8fafc, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
+      { id: 'car-2', kind: 'car', dirSign: -1, s: 16, u: -2.7, baseU: -2.7, speed: 9.0, maxSpeed: 9.5, colorHex: 0x3b82f6, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
+      { id: 'car-3', kind: 'car', dirSign: 1, s: -24, u: 2.4 + getNeGroundLaneOffset(-24), baseU: 2.4, speed: 9.5, maxSpeed: 10.2, colorHex: 0xef4444, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
+      { id: 'car-4', kind: 'car', dirSign: 1, s: 14, u: 2.4 + getNeGroundLaneOffset(14), baseU: 2.4, speed: 8.8, maxSpeed: 9.4, colorHex: 0xeab308, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
+      { id: 'moto-v1', kind: 'motorcycle', dirSign: 1, s: -20, u: 5.8 + getNeGroundLaneOffset(-20), baseU: 5.8, speed: 9.5, maxSpeed: 10.0, colorHex: 0xdc2626, isViolator: true, violatorState: 'cruising', violatorCooldown: 3.5, targetBollardId: null },
+      { id: 'moto-v2', kind: 'motorcycle', dirSign: 1, s: 12, u: 5.8 + getNeGroundLaneOffset(12), baseU: 5.8, speed: 9.2, maxSpeed: 9.8, colorHex: 0xf97316, isViolator: true, violatorState: 'cruising', violatorCooldown: 9.0, targetBollardId: null },
+      { id: 'moto-3', kind: 'motorcycle', dirSign: -1, s: 28, u: -5.6, baseU: -5.6, speed: 9.0, maxSpeed: 9.8, colorHex: 0x0ea5e9, isViolator: false, violatorState: 'cruising', violatorCooldown: 0, targetBollardId: null },
     ];
     const vehicleMeshes = new Map<string, THREE.Group>();
     for (const v of vehicles) {
@@ -374,7 +389,8 @@ export function SimulationCanvas({
       scene.add(m);
     }
 
-    // Dedicated vehicles crossing the SW elevated Jalan Layang half (u = -14.7 & -11.3)
+    // Dedicated vehicles crossing the NE elevated Jalan Layang half (LAYANG_U = 4.5, both lanes -s straight along elevated NW deck)
+    const flyoverDespawnN = Math.max(LAYANG_S_DECK_N, -220);
     const flyoverVehicles: Array<{
       id: string;
       s: number;
@@ -385,33 +401,49 @@ export function SimulationCanvas({
     }> = [
       {
         id: 'flyover-car-1',
-        s: 45,
-        u: -14.7,
-        dirSign: 1,
+        s: 62,
+        u: 2.8,
+        dirSign: -1,
         speed: 10.5,
-        mesh: buildVehicleMesh('car', 0x10b981, world.contactShadowTex, world.vehicleHeadBeamMat),
+        mesh: buildVehicleMesh('car', 0xf8fafc, world.contactShadowTex, world.vehicleHeadBeamMat),
       },
       {
         id: 'flyover-car-2',
-        s: 98,
-        u: -11.3,
+        s: 102,
+        u: 6.2,
         dirSign: -1,
         speed: 10.0,
-        mesh: buildVehicleMesh('car', 0x6366f1, world.contactShadowTex, world.vehicleHeadBeamMat),
+        mesh: buildVehicleMesh('car', 0x1e293b, world.contactShadowTex, world.vehicleHeadBeamMat),
+      },
+      {
+        id: 'flyover-car-3',
+        s: -18,
+        u: 6.2,
+        dirSign: -1,
+        speed: 10.2,
+        mesh: buildVehicleMesh('car', 0x94a3b8, world.contactShadowTex, world.vehicleHeadBeamMat),
+      },
+      {
+        id: 'flyover-car-4',
+        s: -108,
+        u: 2.8,
+        dirSign: -1,
+        speed: 10.4,
+        mesh: buildVehicleMesh('car', 0x3b82f6, world.contactShadowTex, world.vehicleHeadBeamMat),
       },
     ];
     for (const fv of flyoverVehicles) {
       scene.add(fv.mesh);
     }
 
-    // Two Scheduled Public Transit BRT Buses
+    // Two Scheduled Public Transit BRT Buses (left-hand traffic: +s on NE Halte, -s on SW Halte)
     const buses: BusState[] = [
       {
         id: 'bus-1',
         corridor: 'Koridor 1',
         routeName: 'Sekolah X – Terminal Pusat',
-        dirSign: 1,
-        s: -28,
+        dirSign: -1,
+        s: 78,
         u: HALTE_BUS_STOP_SW_U,
         speed: 8.5,
         maxSpeed: 9.0,
@@ -424,8 +456,8 @@ export function SimulationCanvas({
         id: 'bus-2',
         corridor: 'Koridor 2',
         routeName: 'Sekolah X – Stasiun Kota',
-        dirSign: -1,
-        s: 26,
+        dirSign: 1,
+        s: -28,
         u: HALTE_BUS_STOP_NE_U,
         speed: 8.5,
         maxSpeed: 9.0,
@@ -462,13 +494,13 @@ export function SimulationCanvas({
       canLitter?: boolean;
       litterCooldown?: number;
     }> = [
-      { id: 'npc-offender', kind: 'student', s: -12.0, u: 10.6, dirSign: 1, mode: 'sidewalk', canLitter: true, litterCooldown: 0.4 },
-      { id: 'npc-1', kind: 'elderly', s: -21, u: 9.4, dirSign: 1, mode: 'sidewalk' },
-      { id: 'npc-2', kind: 'child', s: 1.5, u: 11.4, dirSign: -1, mode: 'sidewalk', canLitter: true, litterCooldown: 14.5 },
-      { id: 'npc-3', kind: 'pregnant', s: 5.5, u: 9.6, dirSign: 1, mode: 'waiting_halte', targetHalte: 'halte_ne' },
-      { id: 'npc-4', kind: 'wheelchair', s: 4.2, u: 9.1, dirSign: 1, mode: 'waiting_halte', targetHalte: 'halte_ne' },
+      { id: 'npc-offender', kind: 'student', s: -12.0, u: 20.6, dirSign: 1, mode: 'sidewalk', canLitter: true, litterCooldown: 0.4 },
+      { id: 'npc-1', kind: 'elderly', s: -21, u: 19.4, dirSign: 1, mode: 'sidewalk' },
+      { id: 'npc-2', kind: 'child', s: 1.5, u: 21.4, dirSign: -1, mode: 'sidewalk', canLitter: true, litterCooldown: 14.5 },
+      { id: 'npc-3', kind: 'pregnant', s: 5.5, u: 19.6, dirSign: 1, mode: 'waiting_halte', targetHalte: 'halte_ne' },
+      { id: 'npc-4', kind: 'wheelchair', s: 4.2, u: 19.1, dirSign: 1, mode: 'waiting_halte', targetHalte: 'halte_ne' },
       { id: 'npc-5', kind: 'blind', s: 12, u: -9.0, dirSign: -1, mode: 'sidewalk' },
-      { id: 'npc-6', kind: 'student', s: 6.0, u: -9.5, dirSign: -1, mode: 'waiting_halte', targetHalte: 'halte_sw' },
+      { id: 'npc-6', kind: 'student', s: HALTE_SW_S - 1.5, u: -9.5, dirSign: -1, mode: 'waiting_halte', targetHalte: 'halte_sw' },
     ];
     const npcs: NpcActor[] = npcSpecs.map((spec) => {
       const handles = buildCharacterMesh(spec.kind, world.contactShadowTex);
@@ -621,7 +653,7 @@ export function SimulationCanvas({
         pushNotification('Petugas Halte Sekolah X', message, 'info');
       },
       resetForNewTrip: () => {
-        const resetSpawn = suToWorld(SCHOOL_GATE_S, TACTILE_GUIDE_U + 0.8);
+        const resetSpawn = suToWorld(SCHOOL_GATE_S, NE_TACTILE_WIDE_U + 0.8);
         simState.playerX = resetSpawn.x;
         simState.playerZ = resetSpawn.z;
         simState.playerYaw = Math.PI / 4;
@@ -745,6 +777,49 @@ export function SimulationCanvas({
 
     emitHud();
 
+    // Piezo tile helper state
+    let prevPlayerTileIdx = -1;
+    const isPointOnPiezoTile = (tile: PiezoTileVisual, px: number, pz: number): boolean => {
+      const dx = px - tile.worldPos.x;
+      const dz = pz - tile.worldPos.z;
+      if (dx * dx + dz * dz > 42) return false;
+      const projW = dx * tile.worldRight.x + dz * tile.worldRight.z;
+      const projL = dx * tile.worldForward.x + dz * tile.worldForward.z;
+      return Math.abs(projW) <= tile.halfW + 0.35 && Math.abs(projL) <= tile.halfL + 0.35;
+    };
+    const spawnEnergyPulse = (tile: PiezoTileVisual, startX: number, startZ: number) => {
+      const lamp = world.streetLamps[tile.nearestLampIndex];
+      if (!lamp) return;
+      let slot = world.energyPulses.find((p) => !p.active);
+      if (!slot) {
+        slot = world.energyPulses.reduce(
+          (best, cur) => (cur.progress > best.progress ? cur : best),
+          world.energyPulses[0]
+        );
+      }
+      if (!slot) return;
+      slot.active = true;
+      slot.progress = 0;
+      slot.duration = 0.9;
+      slot.boosted = false;
+      slot.targetLampIndex = tile.nearestLampIndex;
+      slot.startPos.set(startX, 0.23, startZ);
+      slot.lampBasePos.copy(lamp.worldBasePos);
+      slot.lampBulbPos.copy(lamp.worldBulbPos);
+      slot.group.visible = true;
+
+      const lx = lamp.worldBasePos.x;
+      const lz = lamp.worldBasePos.z;
+      const horizDist = Math.max(0.25, Math.hypot(lx - startX, lz - startZ));
+      slot.groundConduit.position.set((startX + lx) * 0.5, 0.215, (startZ + lz) * 0.5);
+      slot.groundConduit.scale.set(1, 1, horizDist);
+      slot.groundConduit.lookAt(lx, 0.215, lz);
+
+      const poleH = Math.max(1.0, lamp.worldBulbPos.y - 0.215);
+      slot.poleRiser.position.set(lx, 0.215 + poleH * 0.5, lz);
+      slot.poleRiser.scale.set(1, poleH, 1);
+    };
+
     // Main Render & Simulation Loop
     let frameId = 0;
     let lastTime = performance.now();
@@ -810,7 +885,7 @@ export function SimulationCanvas({
       // Snap camera smoothly when entering playing from title
       if (simState.prevGameState !== gameStateRef.current) {
         if (gameStateRef.current === 'playing' && simState.prevGameState === 'title') {
-          const camBehind = suToWorld(SCHOOL_GATE_S - 9.5, TACTILE_GUIDE_U - 0.8);
+          const camBehind = suToWorld(SCHOOL_GATE_S - 9.5, NE_TACTILE_WIDE_U - 0.8);
           camera.position.set(camBehind.x, 5.2, camBehind.z);
           controls.target.set(simState.playerX, 1.2, simState.playerZ);
           keysHeld.clear();
@@ -835,10 +910,50 @@ export function SimulationCanvas({
         lightPreset.environmentIntensity,
         lightAlpha
       );
-      world.streetLightLampMat.emissiveIntensity = lightPreset.streetLightsOn ? 2.4 : 0.15;
+      const baseLampEmissive = lightPreset.streetLightsOn ? 2.4 : 0.22;
+      world.streetLightLampMat.emissiveIntensity = baseLampEmissive;
       world.streetPointLights.forEach((pl) => {
         pl.intensity = lightPreset.streetLightsOn ? 22 : 0;
       });
+      const isSimRunning = gameStateRef.current === 'playing' || gameStateRef.current === 'title';
+      const topBoostedLamps: StreetLampVisual[] = [];
+      for (const lamp of world.streetLamps) {
+        if (isSimRunning && lamp.boostTimer > 0) {
+          lamp.boostTimer = Math.max(0, lamp.boostTimer - dt);
+        }
+        lamp.glowStrength = lamp.boostTimer > 0 ? Math.min(1, lamp.boostTimer / 2.2) : 0;
+        lamp.lampMat.emissive.copy(_piezoBaseEmissive).lerp(_piezoBoostEmissive, lamp.glowStrength * 0.65);
+        lamp.lampMat.emissiveIntensity = baseLampEmissive + lamp.glowStrength * 5.2;
+        if (lamp.glowStrength > 0.01) {
+          lamp.haloMesh.visible = true;
+          lamp.haloMat.opacity = lamp.glowStrength * 0.68;
+          lamp.haloMesh.scale.setScalar(0.75 + lamp.glowStrength * 0.95);
+          if (topBoostedLamps.length < world.energyBoostLights.length) {
+            topBoostedLamps.push(lamp);
+          } else {
+            let minIdx = 0;
+            for (let i = 1; i < topBoostedLamps.length; i++) {
+              if (topBoostedLamps[i].glowStrength < topBoostedLamps[minIdx].glowStrength) minIdx = i;
+            }
+            if (lamp.glowStrength > topBoostedLamps[minIdx].glowStrength) {
+              topBoostedLamps[minIdx] = lamp;
+            }
+          }
+        } else {
+          lamp.haloMesh.visible = false;
+          lamp.haloMat.opacity = 0;
+        }
+      }
+      for (let i = 0; i < world.energyBoostLights.length; i++) {
+        const bLight = world.energyBoostLights[i];
+        const target = topBoostedLamps[i];
+        if (target) {
+          bLight.position.set(target.worldBulbPos.x, target.worldBulbPos.y - 0.35, target.worldBulbPos.z);
+          bLight.intensity = target.glowStrength * (lightPreset.streetLightsOn ? 36 : 26);
+        } else {
+          bLight.intensity = 0;
+        }
+      }
       world.vehicleHeadBeamMat.opacity =
         timeOfDayRef.current === 'malam' ? 0.58 : timeOfDayRef.current === 'sore' ? 0.22 : 0.0;
       busHeadLight.intensity = lightPreset.streetLightsOn ? 22 : 0;
@@ -849,8 +964,6 @@ export function SimulationCanvas({
       Object.values(world.haltes).forEach((h) => {
         h.roofLedMat.emissiveIntensity = lightPreset.streetLightsOn ? 2.0 : 0.35;
       });
-
-      const isSimRunning = gameStateRef.current === 'playing' || gameStateRef.current === 'title';
 
       if (isSimRunning) {
         // 1. Step Pelican Crossings
@@ -926,10 +1039,15 @@ export function SimulationCanvas({
 
         const playerSU = worldToSU(simState.playerX, simState.playerZ);
         for (const b of bollards) {
-          const motoInZone = vehicles.some(
-            (v) => v.kind === 'motorcycle' && v.u >= 7.1 && v.s >= b.sMin - 1.5 && v.s <= b.sMax + 1.5
-          );
-          const pedInZone = Math.abs(playerSU.u) >= 7.6 && playerSU.s >= b.sMin - 1.5 && playerSU.s <= b.sMax + 1.5;
+          const motoInZone = vehicles.some((v) => {
+            const curbRef = ROAD_HALF_WIDTH + getNeGroundLaneOffset(v.s) - 0.5;
+            return v.kind === 'motorcycle' && v.u >= curbRef && v.s >= b.sMin - 1.5 && v.s <= b.sMax + 1.5;
+          });
+          const pedCurbRef = ROAD_HALF_WIDTH + getNeGroundLaneOffset(playerSU.s);
+          const pedInZone =
+            (playerSU.u <= -7.6 || playerSU.u >= pedCurbRef) &&
+            playerSU.s >= b.sMin - 1.5 &&
+            playerSU.s <= b.sMax + 1.5;
           evaluateBollardSensor(b, motoInZone, pedInZone, dt);
 
           const vis = world.bollards[b.id];
@@ -957,11 +1075,11 @@ export function SimulationCanvas({
           vm.rotation.set(pose.pitchX, yaw, 0, 'YXZ');
         }
 
-        // Step & sync elevated Jalan Layang flyover vehicles over the SW overpass half
+        // Step & sync elevated Jalan Layang flyover vehicles continuing straight to NW edge
         for (const fv of flyoverVehicles) {
           fv.s += fv.dirSign * fv.speed * dt;
-          if (fv.s > LAYANG_S_RAMP_S1) fv.s = LAYANG_S_RAMP_N0;
-          if (fv.s < LAYANG_S_RAMP_N0) fv.s = LAYANG_S_RAMP_S1;
+          if (fv.s > LAYANG_S_RAMP_S1) fv.s = flyoverDespawnN;
+          if (fv.s < flyoverDespawnN) fv.s = LAYANG_S_RAMP_S1;
           const wp = suToWorld(fv.s, fv.u);
           const pose = getJalanLayangPose(fv.s, fv.u, fv.dirSign);
           fv.mesh.position.set(wp.x, pose.y, wp.z);
@@ -1112,8 +1230,10 @@ export function SimulationCanvas({
                 const sideSign = npc.targetRvm.u >= 0 ? 1 : -1;
                 const destU = sideSign * (Math.abs(npc.targetRvm.u) - 1.05);
                 const ds = npc.targetRvm.s - npc.s;
-                const inHalteZone = npc.s >= HALTE_S - 8.5 && npc.s <= HALTE_S + 8.5;
-                const desiredU = inHalteZone ? sideSign * HALTE_BYPASS_U : destU;
+                const halteS = sideSign === 1 ? HALTE_NE_S : HALTE_SW_S;
+                const inHalteZone = npc.s >= halteS - 8.5 && npc.s <= halteS + 8.5;
+                const bypassU = sideSign === 1 ? NE_HALTE_BYPASS_U : -HALTE_BYPASS_U;
+                const desiredU = inHalteZone ? bypassU : destU;
                 const du = desiredU - npc.u;
                 const dist = Math.hypot(ds, du);
                 if (dist > 0.75) {
@@ -1154,10 +1274,18 @@ export function SimulationCanvas({
               if (npc.s > 36) npc.dirSign = -1;
               if (npc.s < -36) npc.dirSign = 1;
               const sideSign = npc.u >= 0 ? 1 : -1;
-              const inHalteZone = npc.s >= HALTE_S - 8.5 && npc.s <= HALTE_S + 8.5;
-              const desiredU = inHalteZone
-                ? sideSign * HALTE_BYPASS_U
-                : sideSign * (npc.kind === 'blind' ? TACTILE_GUIDE_U : 10.6);
+              const halteS = sideSign === 1 ? HALTE_NE_S : HALTE_SW_S;
+              const inHalteZone = npc.s >= halteS - 8.5 && npc.s <= halteS + 8.5;
+              const desiredU =
+                sideSign === 1
+                  ? inHalteZone
+                    ? NE_HALTE_BYPASS_U
+                    : npc.kind === 'blind'
+                      ? NE_TACTILE_WIDE_U
+                      : 20.6
+                  : inHalteZone
+                    ? -HALTE_BYPASS_U
+                    : -(npc.kind === 'blind' ? TACTILE_GUIDE_U : 10.6);
               npc.u = THREE.MathUtils.damp(npc.u, desiredU, 4.2, dt);
 
               npc.walkPhase += npc.speed * dt * 3.2;
@@ -1190,14 +1318,15 @@ export function SimulationCanvas({
             }
           } else if (npc.mode === 'waiting_halte' && npc.targetHalte) {
             const bus = buses.find((b) => b.targetHalteId === npc.targetHalte);
-            const targetS = bus && bus.phase === 'docked' && bus.doorOpenProgress > 0.6 ? HALTE_S + 3.1 : HALTE_S + 0.5;
+            const halteS = npc.targetHalte === 'halte_ne' ? HALTE_NE_S : HALTE_SW_S;
+            const targetS = bus && bus.phase === 'docked' && bus.doorOpenProgress > 0.6 ? halteS + 3.1 : halteS + 0.5;
             const targetU =
               bus && bus.phase === 'docked' && bus.doorOpenProgress > 0.6
                 ? npc.targetHalte === 'halte_ne'
-                  ? 7.8
+                  ? 17.8
                   : -7.8
                 : npc.targetHalte === 'halte_ne'
-                  ? 9.4
+                  ? 19.4
                   : -9.4;
             const ds = targetS - npc.s;
             const du = targetU - npc.u;
@@ -1255,7 +1384,12 @@ export function SimulationCanvas({
           }
 
           const curSU = worldToSU(simState.playerX, simState.playerZ);
-          const onRoad = Math.abs(curSU.u) < 7.3 && Math.abs(curSU.u) > 1.3;
+          const neRoadMaxU = ROAD_HALF_WIDTH + getNeGroundLaneOffset(curSU.s) - 0.3;
+          const onWideMedian =
+            Math.abs(curSU.u - WIDE_MEDIAN_U) < WIDE_MEDIAN_HALF_WIDTH + 0.15 &&
+            Math.abs(curSU.s - ZEBRA_1_S) > 2.6 &&
+            Math.abs(curSU.s - ZEBRA_2_S) > 2.6;
+          const onRoad = curSU.u > -7.3 && curSU.u < neRoadMaxU && !onWideMedian;
           const surfaceY = onRoad ? 0.04 : 0.19;
           playerChar.group.position.set(simState.playerX, surfaceY, simState.playerZ);
           playerChar.group.rotation.y = simState.playerYaw;
@@ -1284,8 +1418,13 @@ export function SimulationCanvas({
           // A. Pelican Crossing buttons (NE & SW poles at zebra 1 & 2)
           for (const p of pelicans) {
             if (p.phase !== 'idle') continue;
-            for (const sideU of [-8.15, 8.15]) {
-              const poleS = p.sCenter - (sideU > 0 ? 1 : -1) * 2.45;
+            for (const sideU of [-8.15, 18.15]) {
+              const poleS =
+                p.id === 'zebra_2'
+                  ? sideU < 0
+                    ? p.sCenter - 2.7
+                    : p.sCenter + 2.7
+                  : p.sCenter - (sideU > 0 ? 1 : -1) * 2.45;
               const dPole = Math.min(
                 Math.hypot(curSU.s - poleS, curSU.u - sideU),
                 Math.hypot(curSU.s - p.sCenter, curSU.u - sideU)
@@ -1332,8 +1471,8 @@ export function SimulationCanvas({
 
           // C. Ticket Machines at Halte NE & SW (local z = +3.85, x = -0.15)
           const ticketLocations: Array<{ id: string; s: number; u: number }> = [
-            { id: 'tm-ne', s: HALTE_S + 3.85, u: HALTE_NE_U - 0.15 },
-            { id: 'tm-sw', s: HALTE_S - 3.85, u: HALTE_SW_U + 0.15 },
+            { id: 'tm-ne', s: HALTE_NE_S + 3.85, u: HALTE_NE_U - 0.15 },
+            { id: 'tm-sw', s: HALTE_SW_S - 3.85, u: HALTE_SW_U + 0.15 },
           ];
           for (const tm of ticketLocations) {
             const dTm = Math.hypot(curSU.s - tm.s, curSU.u - tm.u);
@@ -1351,8 +1490,8 @@ export function SimulationCanvas({
 
           // D. Bus Stop Officer & Mesin Pusat Bantuan at Halte NE & SW
           const officerLocations: Array<{ id: string; s: number; u: number }> = [
-            { id: 'off-ne', s: HALTE_S - 0.75, u: HALTE_NE_U - 0.88 },
-            { id: 'off-sw', s: HALTE_S + 0.75, u: HALTE_SW_U + 0.88 },
+            { id: 'off-ne', s: HALTE_NE_S - 0.75, u: HALTE_NE_U - 0.88 },
+            { id: 'off-sw', s: HALTE_SW_S + 0.75, u: HALTE_SW_U + 0.88 },
           ];
           for (const off of officerLocations) {
             const dOff = Math.hypot(curSU.s - off.s, curSU.u - off.u);
@@ -1369,8 +1508,8 @@ export function SimulationCanvas({
           }
 
           const helpCenterLocations: Array<{ id: string; s: number; u: number }> = [
-            { id: 'help-ne', s: HALTE_S - 2.05, u: HALTE_NE_U - 0.15 },
-            { id: 'help-sw', s: HALTE_S + 2.05, u: HALTE_SW_U + 0.15 },
+            { id: 'help-ne', s: HALTE_NE_S - 2.05, u: HALTE_NE_U - 0.15 },
+            { id: 'help-sw', s: HALTE_SW_S + 2.05, u: HALTE_SW_U + 0.15 },
           ];
           for (const hc of helpCenterLocations) {
             const dHc = Math.hypot(curSU.s - hc.s, curSU.u - hc.u);
@@ -1389,8 +1528,8 @@ export function SimulationCanvas({
           // E. Bus Level Boarding at Platform Screen Doors
           for (const b of buses) {
             if (b.phase !== 'docked' || b.doorOpenProgress < 0.55) continue;
-            const doorS = b.targetHalteId === 'halte_ne' ? HALTE_S - 3.1 : HALTE_S + 3.1;
-            const doorU = b.targetHalteId === 'halte_ne' ? 7.9 : -7.9;
+            const doorS = b.targetHalteId === 'halte_ne' ? HALTE_NE_S - 3.1 : HALTE_SW_S + 3.1;
+            const doorU = b.targetHalteId === 'halte_ne' ? 17.9 : -7.9;
             const dDoor = Math.hypot(curSU.s - doorS, curSU.u - doorU);
             if (dDoor < 3.6 && dDoor < bestDist) {
               bestDist = dDoor;
@@ -1428,6 +1567,127 @@ export function SimulationCanvas({
           );
           controls.target.set(2, 1.5, 2);
           controls.update();
+        }
+
+        // 7. Interactive Piezoelectric Sidewalk Tiles & Energy Flow Pulses (Player + NPCs)
+        for (const tile of world.piezoTiles) {
+          if (tile.cooldown > 0) tile.cooldown = Math.max(0, tile.cooldown - dt);
+          if (tile.glow > 0) tile.glow = Math.max(0, tile.glow - dt * 0.95);
+        }
+
+        if (gameStateRef.current === 'playing' && !modalOpenRef.current) {
+          let activeTileIdx = -1;
+          for (let ti = 0; ti < world.piezoTiles.length; ti++) {
+            if (isPointOnPiezoTile(world.piezoTiles[ti], simState.playerX, simState.playerZ)) {
+              activeTileIdx = ti;
+              break;
+            }
+          }
+          if (activeTileIdx !== -1) {
+            const tile = world.piezoTiles[activeTileIdx];
+            tile.glow = Math.max(tile.glow, 0.98);
+            const movedSinceLastFrame =
+              Math.hypot(simState.playerX - playerChar.group.position.x, simState.playerZ - playerChar.group.position.z) >= 0 &&
+              (keysHeld.has('KeyW') ||
+                keysHeld.has('KeyS') ||
+                keysHeld.has('KeyA') ||
+                keysHeld.has('KeyD') ||
+                keysHeld.has('ArrowUp') ||
+                keysHeld.has('ArrowDown') ||
+                keysHeld.has('ArrowLeft') ||
+                keysHeld.has('ArrowRight'));
+            if ((activeTileIdx !== prevPlayerTileIdx || movedSinceLastFrame) && tile.cooldown <= 0) {
+              tile.cooldown = 1.05;
+              spawnEnergyPulse(tile, simState.playerX, simState.playerZ);
+            }
+          }
+          prevPlayerTileIdx = activeTileIdx;
+        }
+
+        for (const npc of npcs) {
+          if (npc.mode !== 'sidewalk' && npc.mode !== 'waiting_halte') continue;
+          const np = npc.handles.group.position;
+          for (let ti = 0; ti < world.piezoTiles.length; ti++) {
+            const tile = world.piezoTiles[ti];
+            if (isPointOnPiezoTile(tile, np.x, np.z)) {
+              tile.glow = Math.max(tile.glow, 0.92);
+              if (tile.cooldown <= 0) {
+                tile.cooldown = 1.2;
+                spawnEnergyPulse(tile, np.x, np.z);
+              }
+              break;
+            }
+          }
+        }
+
+        for (const tile of world.piezoTiles) {
+          tile.tileMat.emissiveIntensity = tile.glow * 2.6;
+          if (tile.glow > 0.01) {
+            tile.highlightMesh.visible = true;
+            tile.highlightMat.opacity = tile.glow * 0.58;
+          } else {
+            tile.highlightMesh.visible = false;
+            tile.highlightMat.opacity = 0;
+          }
+        }
+
+        for (const pulse of world.energyPulses) {
+          if (!pulse.active) continue;
+          pulse.progress += dt / pulse.duration;
+          if (pulse.progress >= 1.15) {
+            pulse.active = false;
+            pulse.group.visible = false;
+            continue;
+          }
+          const t = Math.min(1, pulse.progress);
+          const fadeOut = pulse.progress > 1.0 ? 1 - (pulse.progress - 1.0) / 0.15 : 1;
+          pulse.groundConduitMat.opacity = (0.35 + Math.sin(t * Math.PI) * 0.55) * fadeOut;
+          pulse.poleRiserMat.opacity =
+            (t > 0.42 ? Math.sin(Math.min(1, (t - 0.42) / 0.58) * Math.PI) * 0.88 : 0.15) * fadeOut;
+
+          if (t >= 0.88 && !pulse.boosted) {
+            pulse.boosted = true;
+            const targetLamp = world.streetLamps[pulse.targetLampIndex];
+            if (targetLamp) {
+              targetLamp.boostTimer = 4.2;
+            }
+          }
+
+          for (let oi = 0; oi < pulse.orbs.length; oi++) {
+            const orb = pulse.orbs[oi];
+            const u = Math.min(1, Math.max(0, t - oi * 0.08));
+            if (u <= 0 || pulse.progress > 1.04) {
+              orb.group.visible = false;
+              continue;
+            }
+            orb.group.visible = true;
+            if (u <= 0.54) {
+              const seg = u / 0.54;
+              orb.group.position.set(
+                THREE.MathUtils.lerp(pulse.startPos.x, pulse.lampBasePos.x, seg),
+                0.28 + Math.sin(seg * Math.PI) * 0.18,
+                THREE.MathUtils.lerp(pulse.startPos.z, pulse.lampBasePos.z, seg)
+              );
+            } else if (u <= 0.88) {
+              const seg = (u - 0.54) / 0.34;
+              orb.group.position.set(
+                pulse.lampBasePos.x,
+                THREE.MathUtils.lerp(0.28, pulse.lampBulbPos.y + 0.05, seg),
+                pulse.lampBasePos.z
+              );
+            } else {
+              const seg = (u - 0.88) / 0.12;
+              orb.group.position.set(
+                THREE.MathUtils.lerp(pulse.lampBasePos.x, pulse.lampBulbPos.x, seg),
+                THREE.MathUtils.lerp(pulse.lampBulbPos.y + 0.05, pulse.lampBulbPos.y, seg),
+                THREE.MathUtils.lerp(pulse.lampBasePos.z, pulse.lampBulbPos.z, seg)
+              );
+            }
+            const pulseScale = (1.0 - oi * 0.16) * (0.9 + Math.sin(now * 0.02 + oi) * 0.15) * fadeOut;
+            orb.group.scale.setScalar(Math.max(0.05, pulseScale));
+            orb.coreMat.opacity = 0.95 * fadeOut;
+            orb.auraMat.opacity = 0.65 * fadeOut;
+          }
         }
       }
 

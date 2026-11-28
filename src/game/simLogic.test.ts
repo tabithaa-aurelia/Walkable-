@@ -6,7 +6,9 @@ import {
   BOLLARD_ZONE_SPECS,
   canBoardBus,
   CCTV_ZONE_SPECS,
+  CITRA_GROUP_X,
   CITRA_GROUP_Z,
+  CITRA_JUNCTION_S,
   computeVehicleTargetSpeed,
   createInitialBollards,
   createInitialPelicans,
@@ -18,17 +20,23 @@ import {
   getOfficerReply,
   getStopLineS,
   HALTE_BYPASS_U,
+  HALTE_NE_S,
   HALTE_S,
+  HALTE_SW_S,
+  HALTE_SW_U,
   isFootprintClearOfAllRoads,
   isPointClearOfAllRoads,
   JALAN_PEMBANGUNAN_Z,
   LAYANG_DECK_Y,
+  LAYANG_S_DECK_N,
+  LAYANG_S_DECK_S,
   LAYANG_U,
   OVERPASS_S,
   purchaseTicket,
   ROAD_HALF_WIDTH,
   ROAD_SEGMENTS,
   RVM_ZONE_SPECS,
+  SCHOOL_GATE_S,
   SIDEWALK_INNER_U,
   SIDEWALK_OUTER_U,
   stepBus,
@@ -36,9 +44,11 @@ import {
   stepVehicles,
   suToWorld,
   triggerPelican,
-  WIDEN_SW_INNER_U,
+  WIDE_MEDIAN_U,
+  WIDEN_NE_INNER_U,
   worldToSU,
   ZEBRA_1_S,
+  ZEBRA_2_S,
 } from './simLogic';
 import type { BollardClusterState, BusState, VehicleState } from './types';
 
@@ -102,6 +112,30 @@ test('Vehicles decelerate gradually and stop strictly behind the white stop line
   // Front bumper is at s + 1.8m; vehicle center must stay behind stopLineSE - 1.8
   assert.ok(car.s <= stopLineSE - 1.75, `Car s=${car.s} encroached past stop line ${stopLineSE}`);
   assert.equal(car.speed, 0);
+
+  // Also verify right-side (-s / dirSign = -1) vehicle stops behind sCenter + STOP_LINE_OFFSET
+  const stopLineNW = getStopLineS(ZEBRA_1_S, -1);
+  assert.ok(stopLineNW > ZEBRA_1_S && stopLineSE < ZEBRA_1_S);
+  const carRight: VehicleState = {
+    id: 'car-right',
+    kind: 'car',
+    dirSign: -1,
+    s: stopLineNW + 14,
+    u: -2.7,
+    baseU: -2.7,
+    speed: 11,
+    maxSpeed: 11,
+    colorHex: 0x3b82f6,
+    isViolator: false,
+    violatorState: 'cruising',
+    violatorCooldown: 0,
+    targetBollardId: null,
+  };
+  for (let i = 0; i < 60; i++) {
+    stepVehicles([carRight], pelicans, bollards, 0.1);
+  }
+  assert.ok(carRight.s >= stopLineNW + 1.75, `Right-lane car s=${carRight.s} encroached past stop line ${stopLineNW}`);
+  assert.equal(carRight.speed, 0);
 });
 
 test('computeVehicleTargetSpeed ignores vehicles that already passed the stop line', () => {
@@ -168,9 +202,9 @@ test('Bus docks flush at Halte Sekolah X, opens doors, and allows boarding with 
     id: 'bus-2',
     corridor: 'Koridor 2',
     routeName: 'Sekolah X – Stasiun Kota',
-    dirSign: -1,
-    s: HALTE_S + 8,
-    u: 6.25,
+    dirSign: 1,
+    s: HALTE_S - 8,
+    u: 16.25,
     speed: 6,
     maxSpeed: 9,
     phase: 'cruising',
@@ -219,6 +253,11 @@ test('Dense bollards sit strictly on sidewalk edge, rear halte bypass is >=3.5m 
   assert.ok(RVM_ZONE_SPECS.length >= 6);
   assert.equal(findNearestRvm(16.0, 12.0).id, 'rvm-ne-main');
   assert.equal(findNearestCctv(-10.0, 12.0).id, 'cctv-gate');
+  const gateCctv = CCTV_ZONE_SPECS.find((c) => c.id === 'cctv-gate')!;
+  assert.ok(
+    Math.abs(gateCctv.s - SCHOOL_GATE_S) >= 3.2,
+    `cctv-gate (s=${gateCctv.s}) must sit beside the gate pillar, leaving main entrance unobstructed`
+  );
 });
 
 test('Road exclusion checks reject road points and all Sekolah X buildings & props stay clear of all roads', () => {
@@ -232,12 +271,12 @@ test('Road exclusion checks reject road points and all Sekolah X buildings & pro
   const shifted = findClearPositionOutward(0, 0, 10, 10, 0, 3.0);
   assert.ok(shifted !== null && isFootprintClearOfAllRoads(shifted.x, shifted.z, 10, 10, 0, 3.0));
 
-  // Verify Sekolah X U-buildings (Main + North Wing + South Wing) clear all roads + sidewalks + 3m
-  const mainWorld = suToWorld(2.0, 35.3);
+  // Verify Sekolah X U-buildings (Main + North Wing + South Wing, shifted +10m NE) clear all roads + sidewalks + 3m
+  const mainWorld = suToWorld(2.0, 45.3);
   assert.equal(isFootprintClearOfAllRoads(mainWorld.x, mainWorld.z, 6.2, 11.2, Math.PI / 4, 3.0), true);
-  const northWingWorld = suToWorld(-5.6, 28.1);
+  const northWingWorld = suToWorld(-5.6, 38.1);
   assert.equal(isFootprintClearOfAllRoads(northWingWorld.x, northWingWorld.z, 8.2, 4.0, Math.PI / 4, 3.0), true);
-  const southWingWorld = suToWorld(9.5, 28.1);
+  const southWingWorld = suToWorld(9.5, 38.1);
   assert.equal(isFootprintClearOfAllRoads(southWingWorld.x, southWingWorld.z, 8.2, 3.8, Math.PI / 4, 3.0), true);
 
   // Verify continuous edge-to-edge road network and revised road hierarchy
@@ -248,21 +287,37 @@ test('Road exclusion checks reject road points and all Sekolah X buildings & pro
   assert.ok(Math.hypot(pendSeg.bx - pendSeg.ax, pendSeg.bz - pendSeg.az) >= 580, 'Jalan Pendidikan must span edge-to-edge');
   assert.ok(pembSeg.ax <= -300 && pembSeg.bx >= 300, 'Jalan Pembangunan must span -300..+300');
   assert.ok(citraSeg.az <= -290, 'Jalan Citra Bakti must extend continuously north');
-  assert.equal(citraSeg.bz, CITRA_GROUP_Z, 'Jalan Citra Bakti south end must terminate at its Jalan Pendidikan junction');
-  assert.ok(Math.abs(citraSeg.bx - citraSeg.bz) < 1e-6, 'Jalan Citra Bakti south end must merge directly onto Jalan Pendidikan centerline');
+  assert.equal(citraSeg.bx, CITRA_GROUP_X, 'Jalan Citra Bakti south end must terminate at its widened NE junction X');
+  assert.equal(citraSeg.bz, CITRA_GROUP_Z, 'Jalan Citra Bakti south end must terminate at its widened NE junction Z');
+  const citraEndSU = worldToSU(citraSeg.bx, citraSeg.bz);
+  assert.ok(Math.abs(citraEndSU.s - CITRA_JUNCTION_S) < 1e-6 && Math.abs(citraEndSU.u - WIDEN_NE_INNER_U) < 1e-6, 'Jalan Citra Bakti must merge onto widened NE curb');
   assert.ok(citraSeg.bz < JALAN_PEMBANGUNAN_Z - 7.5, 'There must be a clean gap between Jalan Citra Bakti junction and Jalan Pembangunan');
-  // Jalan Layang runs longitudinally over the widened SW outer half (u = LAYANG_U = -13.0)
-  // while the parallel ground half (u in [-7.6, +7.6]) stays 100% flat alongside the ramp
-  assert.ok(WIDEN_SW_INNER_U < -ROAD_HALF_WIDTH - 8.0, 'Main corridor must widen significantly to split into ground + overpass halves');
+  // Jalan Layang runs longitudinally over the left half of widened NE carriageway (u = LAYANG_U = 5.5)
+  // while the parallel right-hand Halte/Citra lane (u in [10.0, 17.6]) and SW lanes (u in [-7.6, -1.2]) stay 100% flat
+  assert.ok(WIDEN_NE_INNER_U > ROAD_HALF_WIDTH + 8.0, 'NE corridor must widen significantly to split into overpass + Halte bus lane');
   const layangA = worldToSU(layangSeg.ax, layangSeg.az);
   const layangB = worldToSU(layangSeg.bx, layangSeg.bz);
-  assert.ok(Math.abs(layangA.u - LAYANG_U) < 1e-6 && Math.abs(layangB.u - LAYANG_U) < 1e-6, 'Jalan Layang must run along widened SW half');
+  assert.ok(Math.abs(layangA.u - LAYANG_U) < 1e-6 && Math.abs(layangB.u - LAYANG_U) < 1e-6, 'Jalan Layang must run along left half of widened NE side');
   assert.ok(layangA.s < OVERPASS_S && layangB.s > OVERPASS_S, 'Jalan Layang must bridge across Jalan Pembangunan');
-  assert.ok(getJalanLayangPose(OVERPASS_S, LAYANG_U, 1).y >= LAYANG_DECK_Y, 'SW flyover deck must be elevated over Jalan Pembangunan');
-  assert.equal(getJalanLayangPose(OVERPASS_S, -3.5, 1).y, 0.03, 'Ground half directly beside the overpass ramp must stay flat');
-  assert.equal(getJalanLayangPose(OVERPASS_S, 4.0, 1).y, 0.03, 'NE turning-lane half must stay at ground level');
-  const widenedWingPt = suToWorld(96.0, -16.5);
-  assert.equal(isPointClearOfAllRoads(widenedWingPt.x, widenedWingPt.z, 1.5), false, 'Widened SW wing must be protected from trees/buildings');
+  assert.ok(LAYANG_S_DECK_N <= -300, 'NW end of Jalan Layang deck must extend straight to far map edge');
+  for (const sCheck of [62, 18, 0, -40, -150, -300]) {
+    const pose = getJalanLayangPose(sCheck, LAYANG_U, -1);
+    assert.ok(pose.y >= LAYANG_DECK_Y, `Elevated NW deck at s=${sCheck} must remain full height`);
+    assert.equal(pose.pitchX, 0, `Elevated NW deck at s=${sCheck} must remain horizontal`);
+  }
+  const southRampPose = getJalanLayangPose(118, LAYANG_U, -1);
+  assert.ok(southRampPose.y > 1.0 && southRampPose.y < LAYANG_DECK_Y, 'Opposite SE ramp must remain sloped');
+  assert.notEqual(southRampPose.pitchX, 0, 'Opposite SE ramp must retain ramp pitch angle');
+  assert.ok(getJalanLayangPose(OVERPASS_S, LAYANG_U, 1).y >= LAYANG_DECK_Y, 'NE flyover deck must be elevated over Jalan Pembangunan');
+  assert.equal(getJalanLayangPose(OVERPASS_S, 14.2, 1).y, 0.03, 'Right-side Halte/Citra ground lane beside green median must stay flat');
+  assert.equal(getJalanLayangPose(OVERPASS_S, -3.5, 1).y, 0.03, 'SW lanes beside center line must stay at ground level');
+  assert.ok(WIDE_MEDIAN_U - (LAYANG_U + 3.7) >= 1.2, 'Green grass median at u=9.6 must sit cleanly clear of Jalan Layang deck');
+  const widenedWingPt = suToWorld(96.0, 14.0);
+  assert.equal(isPointClearOfAllRoads(widenedWingPt.x, widenedWingPt.z, 1.5), false, 'Widened NE wing must be protected from trees/buildings');
+  const extendedNorthPt = suToWorld(-120.0, 14.0);
+  const extendedSouthPt = suToWorld(200.0, 14.0);
+  assert.equal(isPointClearOfAllRoads(extendedNorthPt.x, extendedNorthPt.z, 1.5), false, 'Extended NE Halte road must continue cleanly north');
+  assert.equal(isPointClearOfAllRoads(extendedSouthPt.x, extendedSouthPt.z, 1.5), false, 'Extended NE Halte road must continue cleanly south');
 
   // Verify no bollard zone, RVM, or CCTV overlaps Jalan Pembangunan roadway (z in [53, 67])
   const pembZMin = JALAN_PEMBANGUNAN_Z - 7.0;
@@ -282,4 +337,47 @@ test('Road exclusion checks reject road points and all Sekolah X buildings & pro
     const { z } = suToWorld(c.s, c.u);
     assert.ok(z < pembZMin || z > pembZMax, `CCTV ${c.id} (z=${z.toFixed(2)}) overlaps Jalan Pembangunan`);
   }
+
+  // Verify Zebra 2 sits underneath flat Jalan Layang bridge deck and moved Halte SW docks cleanly north of Jalan Pembangunan
+  assert.equal(ZEBRA_1_S, -4.5);
+  assert.equal(HALTE_NE_S, 7.5);
+  assert.ok(
+    ZEBRA_2_S > LAYANG_S_DECK_N && ZEBRA_2_S < LAYANG_S_DECK_S,
+    'Zebra 2 must sit underneath the flat elevated Jalan Layang bridge deck'
+  );
+  assert.ok(
+    getJalanLayangPose(ZEBRA_2_S, LAYANG_U, 1).y >= LAYANG_DECK_Y,
+    'Jalan Layang deck directly above Zebra 2 must be at full bridge elevation'
+  );
+  const halteSwWorld = suToWorld(HALTE_SW_S, HALTE_SW_U);
+  assert.ok(
+    halteSwWorld.z < pembZMin - 2.0,
+    `Moved Halte SW (z=${halteSwWorld.z.toFixed(2)}) must stay clear north of Jalan Pembangunan`
+  );
+  assert.ok(
+    ZEBRA_2_S - HALTE_SW_S > 12.0,
+    'Moved Halte SW must have clean sidewalk spacing before Zebra 2'
+  );
+
+  const pelicans = createInitialPelicans();
+  const busSw: BusState = {
+    id: 'bus-1',
+    corridor: 'Koridor 1',
+    routeName: 'Stasiun Kota – Sekolah X',
+    dirSign: -1,
+    s: HALTE_SW_S + 8,
+    u: -6.25,
+    speed: 6,
+    maxSpeed: 9,
+    phase: 'cruising',
+    dockTimer: 0,
+    doorOpenProgress: 0,
+    targetHalteId: 'halte_sw',
+  };
+  let dockedSw = false;
+  for (let i = 0; i < 60; i++) {
+    const res = stepBus(busSw, pelicans, 0.1);
+    if (res.justDocked) dockedSw = true;
+  }
+  assert.equal(dockedSw, true, 'Koridor 1 bus must dock cleanly at moved Halte SW');
 });

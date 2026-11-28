@@ -11,9 +11,11 @@ import {
   CITRA_Z_MAX,
   CITRA_Z_MIN,
   findClearPositionOutward,
+  getNeGroundLaneOffset,
   HALTE_BYPASS_U,
+  HALTE_NE_S,
   HALTE_NE_U,
-  HALTE_S,
+  HALTE_SW_S,
   HALTE_SW_U,
   isFootprintClearOfAllRoads,
   isPointClearOfAllRoads,
@@ -25,23 +27,29 @@ import {
   LAYANG_S_RAMP_S1,
   LAYANG_U,
   MEDIAN_HALF_WIDTH,
+  NE_BOLLARD_WIDE_U,
+  NE_HALTE_BYPASS_U,
+  NE_TACTILE_WIDE_U,
   ROAD_HALF_WIDTH,
   ROAD_VISUAL_HALF_LEN,
   RVM_S,
   RVM_U,
   RVM_ZONE_SPECS,
   SCHOOL_GATE_S,
+  SCHOOL_U_SHIFT,
   SECONDARY_ROAD_SEGMENTS,
   SIDEWALK_INNER_U,
   SIDEWALK_OUTER_U,
   STOP_LINE_OFFSET,
   TACTILE_GUIDE_U,
+  WIDE_MEDIAN_HALF_WIDTH,
+  WIDE_MEDIAN_U,
+  WIDEN_NE_INNER_U,
+  WIDEN_NE_OUTER_U,
   WIDEN_S_END,
   WIDEN_S_FLAT_END,
   WIDEN_S_FLAT_START,
   WIDEN_S_START,
-  WIDEN_SW_INNER_U,
-  WIDEN_SW_OUTER_U,
   ZEBRA_1_S,
   ZEBRA_2_S,
   suToWorld,
@@ -115,6 +123,54 @@ export interface CctvVisualHandles {
   lockBeamMat: THREE.MeshBasicMaterial;
 }
 
+export interface PiezoTileVisual {
+  mesh: THREE.Mesh;
+  tileMat: THREE.MeshStandardMaterial;
+  highlightMesh: THREE.Mesh;
+  highlightMat: THREE.MeshBasicMaterial;
+  halfW: number;
+  halfL: number;
+  worldPos: THREE.Vector3;
+  worldRight: THREE.Vector3;
+  worldForward: THREE.Vector3;
+  nearestLampIndex: number;
+  cooldown: number;
+  glow: number;
+}
+
+export interface StreetLampVisual {
+  pole: THREE.Group;
+  bulbMesh: THREE.Mesh;
+  lampMat: THREE.MeshStandardMaterial;
+  haloMesh: THREE.Mesh;
+  haloMat: THREE.MeshBasicMaterial;
+  worldBasePos: THREE.Vector3;
+  worldBulbPos: THREE.Vector3;
+  boostTimer: number;
+  glowStrength: number;
+}
+
+export interface EnergyPulseVisual {
+  group: THREE.Group;
+  groundConduit: THREE.Mesh;
+  groundConduitMat: THREE.MeshBasicMaterial;
+  poleRiser: THREE.Mesh;
+  poleRiserMat: THREE.MeshBasicMaterial;
+  orbs: Array<{
+    group: THREE.Group;
+    coreMat: THREE.MeshBasicMaterial;
+    auraMat: THREE.MeshBasicMaterial;
+  }>;
+  active: boolean;
+  progress: number;
+  duration: number;
+  startPos: THREE.Vector3;
+  lampBasePos: THREE.Vector3;
+  lampBulbPos: THREE.Vector3;
+  targetLampIndex: number;
+  boosted: boolean;
+}
+
 export interface WorldHandles {
   worldGroup: THREE.Group;
   jalanGroup: THREE.Group;
@@ -124,6 +180,10 @@ export interface WorldHandles {
   bollards: Record<string, BollardVisualHandles>;
   streetLightLampMat: THREE.MeshStandardMaterial;
   streetPointLights: THREE.PointLight[];
+  piezoTiles: PiezoTileVisual[];
+  streetLamps: StreetLampVisual[];
+  energyPulses: EnergyPulseVisual[];
+  energyBoostLights: THREE.PointLight[];
   cctvCones: Record<string, THREE.MeshBasicMaterial>;
   cctvVisuals: Record<string, CctvVisualHandles>;
   vehicleHeadBeamMat: THREE.MeshBasicMaterial;
@@ -591,11 +651,8 @@ export function buildBusMesh(
     grp.add(panel);
   }
 
-  // Sliding Platform-facing Doors (placed on the -X side in local bus space since bus moves along +Z
-  // Wait: let's check left-hand traffic in Indonesia!
-  // Bus heading +s (dirSign = +1) is at u = -6.25 (SW side), platform curb is at u = -7.6 (-X side relative to bus).
-  // Bus heading -s (dirSign = -1) is rotated 180 deg around Y, so its local -X side points to +u (+7.6, NE platform curb)!
-  // So in both directions, the bus's LEFT side (local -X) faces the Halte platform curb!
+  // Sliding Platform-facing Doors (placed on the +X side in local bus space since left-hand traffic
+  // puts Halte platforms on the bus's left side: +u for +s NE bus, and -u for -s SW bus)
   const doorMat = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
     roughness: 0.15,
@@ -604,11 +661,11 @@ export function buildBusMesh(
     opacity: 0.85,
   });
   const doorLeft = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.0, 0.95), doorMat);
-  doorLeft.position.set(-1.32, 1.4, 0.55);
+  doorLeft.position.set(1.32, 1.4, 0.55);
   grp.add(doorLeft);
 
   const doorRight = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.0, 0.95), doorMat);
-  doorRight.position.set(-1.32, 1.4, -0.55);
+  doorRight.position.set(1.32, 1.4, -0.55);
   grp.add(doorRight);
 
   // Front destination LED sign
@@ -794,24 +851,83 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     })
   );
 
+  const piezoTiles: PiezoTileVisual[] = [];
+  const streetLamps: StreetLampVisual[] = [];
+  const lampHaloGeo = track(new THREE.SphereGeometry(0.72, 12, 10));
+  const registerPiezoTile = (
+    parent: THREE.Object3D,
+    width: number,
+    len: number,
+    lx: number,
+    ly: number,
+    lz: number
+  ) => {
+    const tileMat = track(solarMat.clone());
+    tileMat.emissive = new THREE.Color(0x0ea5e9);
+    tileMat.emissiveMap = solarPavingTex;
+    tileMat.emissiveIntensity = 0;
+
+    const pvCluster = new THREE.Mesh(track(new THREE.PlaneGeometry(width, len)), tileMat);
+    pvCluster.rotation.x = -Math.PI / 2;
+    pvCluster.position.set(lx, ly, lz);
+    pvCluster.receiveShadow = true;
+    parent.add(pvCluster);
+
+    const highlightMat = track(
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    const highlightPlane = new THREE.Mesh(
+      track(new THREE.PlaneGeometry(width + 0.16, len + 0.16)),
+      highlightMat
+    );
+    highlightPlane.rotation.x = -Math.PI / 2;
+    highlightPlane.position.set(lx, ly + 0.005, lz);
+    highlightPlane.visible = false;
+    parent.add(highlightPlane);
+
+    piezoTiles.push({
+      mesh: pvCluster,
+      tileMat,
+      highlightMesh: highlightPlane,
+      highlightMat,
+      halfW: width / 2,
+      halfL: len / 2,
+      worldPos: new THREE.Vector3(),
+      worldRight: new THREE.Vector3(1, 0, 0),
+      worldForward: new THREE.Vector3(0, 0, 1),
+      nearestLampIndex: -1,
+      cooldown: 0,
+      glow: 0,
+    });
+  };
+
   // 1. Extended Ground Plane (seamless edge-to-edge horizon)
-  const ground = new THREE.Mesh(track(new THREE.PlaneGeometry(760, 760)), grassMat);
+  const ground = new THREE.Mesh(track(new THREE.PlaneGeometry(1200, 1200)), grassMat);
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = 0;
   ground.receiveShadow = true;
   worldGroup.add(ground);
 
-  // 2. Diagonal Main Avenue Container (Jalan Pendidikan I) - continuous edge-to-edge [-320, +320]
+  // 2. Diagonal Main Avenue Container (Jalan Pendidikan I) - continuous edge-to-edge [-480, +480]
   // Local +X = u (SW->NE), Local +Z = s (NW->SE)
   const jalanGroup = new THREE.Group();
   jalanGroup.rotation.y = Math.PI / 4;
   worldGroup.add(jalanGroup);
 
   const roadLength = ROAD_VISUAL_HALF_LEN * 2 + 40;
-  // Roadbed asphalt (y = 0.03) + Widened SW Wing (s in [27, 134], widening SW edge out to u = -17.6 -> 25.2m total width!)
-  const roadMesh = new THREE.Mesh(track(new THREE.PlaneGeometry(ROAD_HALF_WIDTH * 2, roadLength)), asphaltMat);
+  // Roadbed asphalt (y = 0.03) spanning full widened cross-section u in [-7.6, +17.6] edge-to-edge
+  const roadMesh = new THREE.Mesh(
+    track(new THREE.PlaneGeometry(ROAD_HALF_WIDTH + WIDEN_NE_INNER_U, roadLength)),
+    asphaltMat
+  );
   roadMesh.rotation.x = -Math.PI / 2;
-  roadMesh.position.y = 0.03;
+  roadMesh.position.set((WIDEN_NE_INNER_U - ROAD_HALF_WIDTH) / 2, 0.03, 0);
   roadMesh.receiveShadow = true;
   jalanGroup.add(roadMesh);
 
@@ -889,30 +1005,20 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     return track(geo);
   };
 
-  // Widened SW road wing (flush at u = -7.6, expanding cleanly out to u = -17.6 across the split overpass corridor)
-  const swWingSegs: Array<[number, number, number, number, number, number]> = [
-    [-SIDEWALK_INNER_U, -SIDEWALK_INNER_U, WIDEN_S_START, WIDEN_SW_INNER_U, -SIDEWALK_INNER_U, WIDEN_S_FLAT_START],
-    [WIDEN_SW_INNER_U, -SIDEWALK_INNER_U, WIDEN_S_FLAT_START, WIDEN_SW_INNER_U, -SIDEWALK_INNER_U, WIDEN_S_FLAT_END],
-    [WIDEN_SW_INNER_U, -SIDEWALK_INNER_U, WIDEN_S_FLAT_END, -SIDEWALK_INNER_U, -SIDEWALK_INNER_U, WIDEN_S_END],
-  ];
-  for (const [ax0, ax1, az, bx0, bx1, bz] of swWingSegs) {
-    const wing = new THREE.Mesh(buildQuadTopGeo(ax0, ax1, az, bx0, bx1, bz, 0.03), asphaltMat);
-    wing.receiveShadow = true;
-    jalanGroup.add(wing);
-  }
-
-  // Lane dashed markings (InstancedMesh across [-300, +300], skipping Jalan Pembangunan intersection z in [53, 67])
+  // Lane dashed markings (InstancedMesh across full horizon, skipping overpass deck, intersections, zebras & side roads)
   const dashGeo = track(new THREE.PlaneGeometry(0.18, 2.8));
   const whitePaintMat = track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.75 }));
   const pendDashPositions: Array<{ x: number; z: number }> = [];
   const pembNorthZ = JALAN_PEMBANGUNAN_Z - 7.0;
   const pembSouthZ = JALAN_PEMBANGUNAN_Z + 7.0;
-  for (const laneU of [-4.2, 0.0, 4.2]) {
+  for (const laneU of [-4.2, 4.5, 14.2]) {
     for (let s = -ROAD_VISUAL_HALF_LEN; s <= ROAD_VISUAL_HALF_LEN; s += 7.0) {
-      if (laneU === 0.0 && (s < 31.0 || s > 133.0)) continue; // u=0 dashed line only in median-free ground road section
+      if (laneU === 4.5 && s >= LAYANG_S_RAMP_N0 - 1.5 && s <= LAYANG_S_RAMP_S1 + 1.5) continue;
+      if (Math.abs(s - ZEBRA_1_S) < 3.4 || Math.abs(s - ZEBRA_2_S) < 3.4) continue;
       const wz = (s - laneU) * Math.SQRT1_2;
       if (wz > pembNorthZ - 0.5 && wz < pembSouthZ + 0.5) continue;
-      if (laneU > 0 && s > 56 && s < 74) continue; // Jalan Citra Bakti T-junction merge
+      if (Math.abs(wz - 98.0) < 4.5 || Math.abs(wz - 158.0) < 4.5) continue;
+      if (laneU > 9.0 && s > 47.0 && s < 73.0) continue; // Jalan Citra Bakti merge into bus lane
       pendDashPositions.push({ x: laneU, z: s });
     }
   }
@@ -927,91 +1033,106 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   });
   jalanGroup.add(pendDashInst);
 
-  // Green central median strip (u in [-1.2, 1.2]), stopping cleanly at s=30 before the widened split corridor and resuming at s=135
+  // Continuous Green Grass Median with trimmed bushes at u = WIDE_MEDIAN_U (9.6) from horizon to horizon,
+  // breaking cleanly only at zebras & Jalan Pembangunan!
   const medianMat = track(new THREE.MeshStandardMaterial({ color: 0x3f7d32, roughness: 0.9 }));
+  const medianPembN = WIDE_MEDIAN_U + pembNorthZ * Math.SQRT2 - 1.5;
+  const medianPembS = WIDE_MEDIAN_U + pembSouthZ * Math.SQRT2 + 1.2;
   const medianSegments: Array<{ sMin: number; sMax: number }> = [
     { sMin: -roadLength / 2, sMax: ZEBRA_1_S - 2.6 },
     { sMin: ZEBRA_1_S + 2.6, sMax: ZEBRA_2_S - 2.6 },
-    { sMin: ZEBRA_2_S + 2.6, sMax: 30.0 },
-    { sMin: 135.0, sMax: roadLength / 2 },
+    { sMin: ZEBRA_2_S + 2.6, sMax: medianPembN },
+    { sMin: medianPembS, sMax: roadLength / 2 },
   ];
   for (const ms of medianSegments) {
     const mLen = ms.sMax - ms.sMin;
     if (mLen <= 0.5) continue;
     const mCenterS = (ms.sMin + ms.sMax) / 2;
     const medianBase = new THREE.Mesh(
-      track(new THREE.BoxGeometry(MEDIAN_HALF_WIDTH * 2, 0.22, mLen)),
+      track(new THREE.BoxGeometry(WIDE_MEDIAN_HALF_WIDTH * 2, 0.22, mLen)),
       medianMat
     );
-    medianBase.position.set(0, 0.11, mCenterS);
+    medianBase.position.set(WIDE_MEDIAN_U, 0.11, mCenterS);
     medianBase.receiveShadow = true;
     jalanGroup.add(medianBase);
 
     const medianCurb = new THREE.Mesh(
-      track(new THREE.BoxGeometry(MEDIAN_HALF_WIDTH * 2 + 0.18, 0.14, mLen)),
+      track(new THREE.BoxGeometry(WIDE_MEDIAN_HALF_WIDTH * 2 + 0.18, 0.14, mLen)),
       curbMat
     );
-    medianCurb.position.set(0, 0.07, mCenterS);
+    medianCurb.position.set(WIDE_MEDIAN_U, 0.07, mCenterS);
     jalanGroup.add(medianCurb);
   }
 
-  // Longitudinal divider & ground turning-lane markings separating the flat ground road (u in [-7.6, +7.6]) from the SW flyover half (u in [-17.6, -8.4])
+  // (Extended center median paving island at Zebra 2 is created below right after createMiteredSlabGeo)
+
+  // Continuous double-yellow center divider at u = 0 from horizon to horizon (separating SW lanes from Jalan Layang side)
   const dividerMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.72 }));
   for (const [d0, d1] of [
-    [35.5, -8.0 + pembNorthZ * Math.SQRT2 - 0.6],
-    [-8.0 + pembSouthZ * Math.SQRT2 + 0.6, 121.0],
+    [-roadLength / 2, ZEBRA_1_S - 2.6],
+    [ZEBRA_1_S + 2.6, ZEBRA_2_S - 2.6],
+    [ZEBRA_2_S + 2.6, pembNorthZ * Math.SQRT2 - 0.8],
+    [pembSouthZ * Math.SQRT2 + 0.8, roadLength / 2],
   ] as const) {
     const dLen = d1 - d0;
     if (dLen <= 1.0) continue;
-    for (const dx of [-8.18, -7.82]) {
+    for (const dx of [-0.18, 0.18]) {
       const divLine = new THREE.Mesh(track(new THREE.PlaneGeometry(0.14, dLen)), dividerMat);
       divLine.rotation.x = -Math.PI / 2;
       divLine.position.set(dx, 0.056, (d0 + d1) / 2);
       jalanGroup.add(divLine);
     }
   }
-  // Turning lane arrows on flat ground half running alongside the overpass ramp
-  const addRoadArrow = (lx: number, lz: number, rotZ: number) => {
+
+  // Lane directional arrows on ground carriageways (matching Jalan Layang & Halte Sekolah X layout)
+  const addRoadArrow = (lx: number, lz: number, rotZ: number, parent: THREE.Object3D = jalanGroup, yPos = 0.058) => {
     const grp = new THREE.Group();
-    grp.position.set(lx, 0.058, lz);
+    grp.position.set(lx, yPos, lz);
     grp.rotation.set(-Math.PI / 2, 0, rotZ);
-    const stem = new THREE.Mesh(track(new THREE.PlaneGeometry(0.28, 1.9)), whitePaintMat);
+    const stem = new THREE.Mesh(track(new THREE.PlaneGeometry(0.26, 1.85)), whitePaintMat);
     grp.add(stem);
     const headShape = new THREE.Shape();
-    headShape.moveTo(0, 1.35);
-    headShape.lineTo(-0.52, 0.55);
-    headShape.lineTo(0.52, 0.55);
+    headShape.moveTo(0, 1.3);
+    headShape.lineTo(-0.5, 0.52);
+    headShape.lineTo(0.5, 0.52);
     headShape.closePath();
     const head = new THREE.Mesh(track(new THREE.ShapeGeometry(headShape)), whitePaintMat);
     grp.add(head);
-    jalanGroup.add(grp);
+    parent.add(grp);
   };
-  addRoadArrow(4.2, 46.0, 0);
-  addRoadArrow(5.5, 62.0, -Math.PI / 4);
-  addRoadArrow(-3.5, 52.0, 0);
-  addRoadArrow(-3.5, 108.0, Math.PI);
-  addRoadArrow(4.2, 114.0, Math.PI);
-  addRoadArrow(5.5, 104.0, -Math.PI * 0.75);
+  // SW 2-lane ground road arrows (Right side of road, toward camera / NW direction, rotZ = 0)
+  addRoadArrow(-5.8, 12.5, 0);
+  addRoadArrow(-2.7, 12.5, 0);
+  addRoadArrow(-5.8, 52.0, 0);
+  addRoadArrow(-2.7, 52.0, 0);
+  addRoadArrow(-4.2, 112.0, 0);
+  // Jalan Layang approach lanes (center-right, toward camera / NW direction, rotZ = 0)
+  addRoadArrow(2.7, 13.5, 0);
+  addRoadArrow(6.3, 13.5, 0);
+  // NE ground Halte lanes (Left of green median, forward / SE direction, rotZ = Math.PI)
+  addRoadArrow(12.4, 15.5, Math.PI);
+  addRoadArrow(15.8, 15.5, Math.PI);
+  addRoadArrow(12.4, 46.0, Math.PI);
+  addRoadArrow(15.8, 46.0, Math.PI);
+  addRoadArrow(14.2, 114.0, Math.PI);
 
-  // Median ornamental shrubs (InstancedMesh across full corridor, skipping zebras & divided flyover corridor [28..137])
+  // Median ornamental shrubs along the entire u = 9.6 green grass median
   const shrubGeo = track(new THREE.DodecahedronGeometry(0.62, 1));
   const shrubMat = track(new THREE.MeshStandardMaterial({ color: 0x2e6f29, roughness: 0.88 }));
   const shrubSList: number[] = [];
-  for (let s = -240; s <= 240; s += 6.5) {
-    if (
-      Math.abs(s - ZEBRA_1_S) < 4.5 ||
-      Math.abs(s - ZEBRA_2_S) < 4.5 ||
-      (s >= 28.0 && s <= 137.0)
-    ) {
-      continue;
-    }
+  for (let s = -11.0; s >= -440; s -= 6.5) {
+    shrubSList.push(s);
+  }
+  for (let s = 1.5; s <= 440; s += 6.5) {
+    if (Math.abs(s - ZEBRA_2_S) < 3.4) continue;
+    if (s >= medianPembN - 2.0 && s <= medianPembS + 2.0) continue;
     shrubSList.push(s);
   }
   const medianShrubInst = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubSList.length);
   shrubSList.forEach((s, idx) => {
-    _dashDummy.position.set(0, 0.58, s);
+    _dashDummy.position.set(WIDE_MEDIAN_U, 0.58, s);
     _dashDummy.rotation.set(0, 0, 0);
-    _dashDummy.scale.set(1.0, 0.75, 1.2);
+    _dashDummy.scale.set(0.95, 0.75, 1.15);
     _dashDummy.updateMatrix();
     medianShrubInst.setMatrixAt(idx, _dashDummy.matrix);
   });
@@ -1093,6 +1214,26 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     return track(geo);
   };
 
+  // Extended concrete paving median island under Jalan Layang at Zebra Cross 2 (s = 68.5 ± 2.6),
+  // bridging the entire middle gap from double-yellow line (u = -0.35) to right ground lane curb (u = 10.69)
+  const medPaveSMin = ZEBRA_2_S - 2.6;
+  const medPaveSMax = ZEBRA_2_S + 2.6;
+  const medPaveUMin = -0.35;
+  const medPaveUMax = WIDE_MEDIAN_U + WIDE_MEDIAN_HALF_WIDTH + 0.09;
+  const medPaveSlab = new THREE.Mesh(
+    createMiteredSlabGeo(medPaveUMin, medPaveUMax, medPaveSMin, medPaveSMin, medPaveSMax, medPaveSMax, 0, 0.18),
+    concreteSideMat
+  );
+  medPaveSlab.receiveShadow = true;
+  jalanGroup.add(medPaveSlab);
+
+  const medPaveTop = new THREE.Mesh(
+    createMiteredTopGeo(medPaveUMin, medPaveUMax, medPaveSMin, medPaveSMin, medPaveSMax, medPaveSMax, 0.184, 1.72, 2.2),
+    concreteMat
+  );
+  medPaveTop.receiveShadow = true;
+  jalanGroup.add(medPaveTop);
+
   // Utility to split an axis interval by side-road driveway openings
   const splitIntervalByCuts = (
     minVal: number,
@@ -1125,53 +1266,194 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   };
 
   // Exact miter formulas where Jalan Pendidikan meets Jalan Pembangunan & Jalan Citra Bakti
+  const pembWestNorthCurbZ = 55.72;
   const sBeforePembangunan = (u: number) => u + pembNorthZ * Math.SQRT2;
+  const sBeforePembWest = (u: number) => u + pembWestNorthCurbZ * Math.SQRT2;
   const sAfterPembangunan = (u: number) => u + pembSouthZ * Math.SQRT2;
 
   const cosCitra = Math.cos(CITRA_GROUP_ROT_Y);
   const sinCitra = Math.sin(CITRA_GROUP_ROT_Y);
   const tanCitra = Math.tan(CITRA_GROUP_ROT_Y);
+  const citraJoinU = WIDEN_NE_INNER_U;
   const sCitraAtU = (u: number, lx: number) =>
-    CITRA_JUNCTION_S -
-    u * ((1 + tanCitra) / (1 - tanCitra)) +
+    CITRA_JUNCTION_S +
+    (citraJoinU - u) * ((1 + tanCitra) / (1 - tanCitra)) +
     lx * (Math.SQRT2 / (cosCitra * (1 - tanCitra)));
 
   const halfRoadLen = roadLength / 2;
   const pembNorthGuideZ = JALAN_PEMBANGUNAN_Z - 9.3;
   const pembSouthGuideZ = JALAN_PEMBANGUNAN_Z + 9.3;
 
-  // Secondary road driveway cuts along Jalan Pendidikan sidewalks
+  // Secondary road driveway cuts along Jalan Pendidikan sidewalks (zero sidewalk curb walls across side streets)
   const pendSideRoadCuts: Record<'ne' | 'sw', Array<[number, number]>> = {
     sw: [
-      [-91.8, -84.2], // sec_nw_cross
-      [-25.8, -18.2], // sec_sw_cross
+      [-92.8, -83.2], // sec_nw_cross
+      [-26.8, -17.2], // sec_sw_cross
+      [117.0, 138.5], // sec_south_ew_1_w (z=98)
+      [201.5, 223.0], // sec_south_ew_2_w (z=158)
     ],
     ne: [
-      [-76.2, -61.4], // sec_north_wedge
+      [-68.0, -48.5], // sec_north_wedge (z=-56 across u in [17.6, 24.5])
+      [149.0, 170.5], // sec_south_ew_1_e (z=98 across u in [17.6, 24.5])
+      [234.0, 255.0], // sec_south_ew_2_e (z=158 across u in [17.6, 24.5])
     ],
   };
 
-  // 3. Smart Sidewalks (Trotoar Cerdas) attached to Jalan Pendidikan local group (SW flares out to u in [-24.5, -17.6] along widened split corridor)
+  // Helper for straight or diagonal skewed tactile & grating strips
+  const addSkewedStrip = (
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    width: number,
+    yPos: number,
+    mat: THREE.Material
+  ) => {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.3) return;
+    const mesh = new THREE.Mesh(track(new THREE.BoxGeometry(width, 0.02, len)), mat);
+    mesh.position.set((ax + bx) / 2, yPos, (az + bz) / 2);
+    mesh.rotation.y = Math.atan2(dx, dz);
+    jalanGroup.add(mesh);
+  };
+
+  // 3. Smart Sidewalks (Trotoar Cerdas) attached to Jalan Pendidikan local group (continuous NE [17.6, 24.5] & SW [-14.5, -7.6] edge-to-edge)
   for (const side of [-1, 1] as const) {
     const sideKey = side === 1 ? 'ne' : 'sw';
     const cuts = pendSideRoadCuts[sideKey];
 
     if (side === 1) {
-      const uMin = SIDEWALK_INNER_U;
-      const uMax = SIDEWALK_OUTER_U;
+      const uWideMin = WIDEN_NE_INNER_U;
+      const uWideMax = WIDEN_NE_OUTER_U;
+      type MiterSeg = { sMinA: number; sMinB: number; sMaxA: number; sMaxB: number };
+      const neBaseRegions: MiterSeg[] = [
+        {
+          sMinA: -halfRoadLen,
+          sMinB: -halfRoadLen,
+          sMaxA: sCitraAtU(uWideMin, -7.0),
+          sMaxB: sCitraAtU(uWideMax, -7.0),
+        },
+        {
+          sMinA: sCitraAtU(uWideMin, 7.0),
+          sMinB: sCitraAtU(uWideMax, 7.0),
+          sMaxA: sBeforePembangunan(uWideMin),
+          sMaxB: sBeforePembangunan(uWideMax),
+        },
+        {
+          sMinA: sAfterPembangunan(uWideMin),
+          sMinB: sAfterPembangunan(uWideMax),
+          sMaxA: halfRoadLen,
+          sMaxB: halfRoadLen,
+        },
+      ];
+
+      const neWideMiterSegs: MiterSeg[] = [];
+      for (const reg of neBaseRegions) {
+        const regMinBound = Math.min(reg.sMinA, reg.sMinB);
+        const regMaxBound = Math.max(reg.sMaxA, reg.sMaxB);
+        const activeCuts = cuts.filter(([c0, c1]) => c1 > regMinBound && c0 < regMaxBound).sort((a, b) => a[0] - b[0]);
+        if (activeCuts.length === 0) {
+          neWideMiterSegs.push(reg);
+        } else {
+          let curMinA = reg.sMinA;
+          let curMinB = reg.sMinB;
+          for (const [c0, c1] of activeCuts) {
+            if (c0 > Math.max(curMinA, curMinB) + 0.5) {
+              neWideMiterSegs.push({ sMinA: curMinA, sMinB: curMinB, sMaxA: c0, sMaxB: c0 });
+            }
+            curMinA = c1;
+            curMinB = c1;
+          }
+          if (Math.min(reg.sMaxA, reg.sMaxB) > Math.max(curMinA, curMinB) + 0.5) {
+            neWideMiterSegs.push({ sMinA: curMinA, sMinB: curMinB, sMaxA: reg.sMaxA, sMaxB: reg.sMaxB });
+          }
+        }
+      }
+
+      for (const seg of neWideMiterSegs) {
+        const slab = new THREE.Mesh(
+          createMiteredSlabGeo(uWideMin, uWideMax, seg.sMinA, seg.sMinB, seg.sMaxA, seg.sMaxB, 0, 0.18),
+          concreteSideMat
+        );
+        slab.receiveShadow = true;
+        jalanGroup.add(slab);
+        const top = new THREE.Mesh(
+          createMiteredTopGeo(uWideMin, uWideMax, seg.sMinA, seg.sMinB, seg.sMaxA, seg.sMaxB, 0.184, 1.72, 2.2),
+          concreteMat
+        );
+        top.receiveShadow = true;
+        jalanGroup.add(top);
+      }
+
+      // Solar PV clusters on continuous NE sidewalk (u = 20.65)
+      for (const sc of [
+        { s: -42.0, len: 5.5, u: 20.65 },
+        { s: -28.0, len: 5.5, u: 20.65 },
+        { s: ZEBRA_1_S, len: 5.5, u: 20.65 },
+        { s: HALTE_NE_S, len: 9.0, u: 20.65 },
+        { s: RVM_S, len: 5.5, u: 20.65 },
+        { s: 25.0, len: 5.5, u: 20.65 },
+        { s: 34.0, len: 5.5, u: 20.65 },
+        { s: 80.5, len: 4.0, u: 20.65 },
+        { s: 125.0, len: 5.0, u: 20.65 },
+        { s: 138.0, len: 5.5, u: 20.65 },
+      ]) {
+        const s0 = sc.s - sc.len / 2;
+        const s1 = sc.s + sc.len / 2;
+        const wzMin = (s0 - sc.u) * Math.SQRT1_2;
+        const wzMax = (s1 - sc.u) * Math.SQRT1_2;
+        if (wzMax > pembNorthZ - 0.5 && wzMin < pembSouthZ + 0.5) continue;
+        if (s1 > sCitraAtU(sc.u, -8.5) && s0 < sCitraAtU(sc.u, 8.5)) continue;
+        if (cuts.some(([c0, c1]) => s1 > c0 - 0.5 && s0 < c1 + 0.5)) continue;
+        registerPiezoTile(jalanGroup, 2.05, sc.len, sc.u, 0.189, sc.s);
+      }
+
+      // NE Yellow Tactile Guiding Block continuously along u = 19.15 edge-to-edge (split at Citra Bakti, Pembangunan & cuts)
+      const guideWideU = NE_TACTILE_WIDE_U; // 19.15
+      const citraWestCornerS = sCitraAtU(guideWideU, -9.2);
+      const citraEastCornerS = sCitraAtU(guideWideU, 9.2);
+      const pembNorthCornerWideS = guideWideU + pembNorthGuideZ * Math.SQRT2;
+      const pembSouthCornerWideS = guideWideU + pembSouthGuideZ * Math.SQRT2;
+      const neGuideSpans = [
+        { min: -halfRoadLen, max: citraWestCornerS, padStart: false, padEnd: true },
+        { min: citraEastCornerS, max: pembNorthCornerWideS, padStart: true, padEnd: true },
+        { min: pembSouthCornerWideS, max: halfRoadLen, padStart: true, padEnd: false },
+      ];
+      for (const span of neGuideSpans) {
+        const pieces = splitIntervalByCuts(span.min, span.max, cuts);
+        pieces.forEach(([gsMin, gsMax], idx) => {
+          const gLen = gsMax - gsMin;
+          if (gLen <= 0.6) return;
+          addSkewedStrip(guideWideU, gsMin, guideWideU, gsMax, 0.62, 0.19, tactileGuideMat);
+          if (idx > 0 || span.padStart) addWarningPad(guideWideU, gsMin, 0.192);
+          if (idx < pieces.length - 1 || span.padEnd) addWarningPad(guideWideU, gsMax, 0.192);
+        });
+      }
+
+      // NE Steel Grating continuously along u = 17.95 edge-to-edge
+      const grateWideU = WIDEN_NE_INNER_U + 0.35;
+      for (const [rMin, rMax] of [
+        [-halfRoadLen, sCitraAtU(grateWideU, -7.2)],
+        [sCitraAtU(grateWideU, 7.2), sBeforePembangunan(grateWideU) - 0.25],
+        [sAfterPembangunan(grateWideU) + 0.25, halfRoadLen],
+      ] as const) {
+        for (const [grMin, grMax] of splitIntervalByCuts(rMin, rMax, cuts)) {
+          addSkewedStrip(grateWideU, grMin, grateWideU, grMax, 0.62, 0.188, gratingMat);
+        }
+      }
+    } else {
+      // SW Sidewalk: Clean standard [-14.5, -7.6] along entire corridor, cut only by Jalan Pembangunan & side streets
+      const uMin = -SIDEWALK_OUTER_U;
+      const uMax = -SIDEWALK_INNER_U;
       type MiterSeg = { sMinA: number; sMinB: number; sMaxA: number; sMaxB: number };
       const rawRegions: MiterSeg[] = [
         {
           sMinA: -halfRoadLen,
           sMinB: -halfRoadLen,
-          sMaxA: sCitraAtU(uMin, -7.0),
-          sMaxB: sCitraAtU(uMax, -7.0),
-        },
-        {
-          sMinA: sCitraAtU(uMin, 7.0),
-          sMinB: sCitraAtU(uMax, 7.0),
-          sMaxA: sBeforePembangunan(uMin),
-          sMaxB: sBeforePembangunan(uMax),
+          sMaxA: sBeforePembWest(uMin),
+          sMaxB: sBeforePembWest(uMax),
         },
         {
           sMinA: sAfterPembangunan(uMin),
@@ -1211,7 +1493,6 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
         );
         slab.receiveShadow = true;
         jalanGroup.add(slab);
-
         const pavingTop = new THREE.Mesh(
           createMiteredTopGeo(uMin, uMax, seg.sMinA, seg.sMinB, seg.sMaxA, seg.sMaxB, 0.184, 1.72, 2.2),
           concreteMat
@@ -1220,42 +1501,35 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
         jalanGroup.add(pavingTop);
       }
 
-      // Solar PV clusters (NE)
-      const solarClusters = [
+      // Solar PV clusters on SW sidewalk (-10.65)
+      const solarU = -SIDEWALK_INNER_U - 3.05;
+      for (const sc of [
         { s: -50.0, len: 5.5 },
         { s: -36.0, len: 5.5 },
         { s: -28.0, len: 4.5 },
         { s: -14.0, len: 5.0 },
         { s: ZEBRA_1_S, len: 5.5 },
-        { s: HALTE_S, len: 9.0 },
+        { s: 7.5, len: 5.5 },
         { s: RVM_S, len: 5.5 },
-        { s: ZEBRA_2_S, len: 5.5 },
-        { s: 34.0, len: 5.5 },
-        { s: 78.0, len: 4.2 },
-      ];
-      const solarU = SIDEWALK_INNER_U + 3.05;
-      for (const sc of solarClusters) {
+        { s: 28.0, len: 5.5 },
+        { s: HALTE_SW_S, len: 9.0 },
+        { s: 100.0, len: 5.5 },
+      ]) {
         const s0 = sc.s - sc.len / 2;
         const s1 = sc.s + sc.len / 2;
         const wzMin = (s0 - solarU) * Math.SQRT1_2;
         const wzMax = (s1 - solarU) * Math.SQRT1_2;
         if (wzMax > pembNorthZ - 0.5 && wzMin < pembSouthZ + 0.5) continue;
-        if (s1 > sCitraAtU(solarU, -8.5) && s0 < sCitraAtU(solarU, 8.5)) continue;
         if (cuts.some(([c0, c1]) => s1 > c0 - 0.5 && s0 < c1 + 0.5)) continue;
-        const pvCluster = new THREE.Mesh(track(new THREE.PlaneGeometry(2.05, sc.len)), solarMat);
-        pvCluster.rotation.x = -Math.PI / 2;
-        pvCluster.position.set(solarU, 0.189, sc.s);
-        pvCluster.receiveShadow = true;
-        jalanGroup.add(pvCluster);
+        registerPiezoTile(jalanGroup, 2.05, sc.len, solarU, 0.189, sc.s);
       }
 
-      // NE Yellow Tactile Guiding Block
-      const guideU = TACTILE_GUIDE_U;
-      const pembNorthCornerS = guideU + pembNorthGuideZ * Math.SQRT2;
+      // SW Yellow Tactile Guiding Block (-9.15), extending smoothly onto the widened Zebra 2 corner landing
+      const guideU = -TACTILE_GUIDE_U;
+      const pembNorthCornerS = Math.max(guideU + pembNorthGuideZ * Math.SQRT2, ZEBRA_2_S);
       const pembSouthCornerS = guideU + pembSouthGuideZ * Math.SQRT2;
       const rawGuideSpans = [
-        { min: -halfRoadLen, max: sCitraAtU(guideU, -9.2), padStart: false, padEnd: true },
-        { min: sCitraAtU(guideU, 9.2), max: pembNorthCornerS, padStart: true, padEnd: true },
+        { min: -halfRoadLen, max: pembNorthCornerS, padStart: false, padEnd: true },
         { min: pembSouthCornerS, max: halfRoadLen, padStart: true, padEnd: false },
       ];
       for (const span of rawGuideSpans) {
@@ -1271,11 +1545,10 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
         });
       }
 
-      // NE Steel Grating
-      const grateU = SIDEWALK_INNER_U + 0.35;
+      // SW Steel Grating (-7.95)
+      const grateU = -(SIDEWALK_INNER_U + 0.35);
       for (const [rMin, rMax] of [
-        [-halfRoadLen, sCitraAtU(grateU, -7.2)],
-        [sCitraAtU(grateU, 7.2), sBeforePembangunan(grateU) - 0.25],
+        [-halfRoadLen, sBeforePembWest(grateU) - 0.25],
         [sAfterPembangunan(grateU) + 0.25, halfRoadLen],
       ] as const) {
         for (const [grMin, grMax] of splitIntervalByCuts(rMin, rMax, cuts)) {
@@ -1287,152 +1560,19 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
           jalanGroup.add(grateStrip);
         }
       }
-    } else {
-      // SW Sidewalk: Standard [-14.5, -7.6] outside [27, 134], flared to [-24.5, -17.6] inside [36, 122]
-      const uNormMin = -SIDEWALK_OUTER_U;
-      const uNormMax = -SIDEWALK_INNER_U;
-      const uWideMin = WIDEN_SW_OUTER_U;
-      const uWideMax = WIDEN_SW_INNER_U;
-
-      // North standard section (-halfRoadLen .. WIDEN_S_START) with side-road cuts
-      for (const [s0, s1] of splitIntervalByCuts(-halfRoadLen, WIDEN_S_START, cuts)) {
-        if (s1 - s0 <= 0.5) continue;
-        const slab = new THREE.Mesh(createMiteredSlabGeo(uNormMin, uNormMax, s0, s0, s1, s1, 0, 0.18), concreteSideMat);
-        slab.receiveShadow = true;
-        jalanGroup.add(slab);
-        const top = new THREE.Mesh(createMiteredTopGeo(uNormMin, uNormMax, s0, s0, s1, s1, 0.184, 1.72, 2.2), concreteMat);
-        top.receiveShadow = true;
-        jalanGroup.add(top);
-      }
-
-      // Flare-out trapezoid (27 -> 36), widened north of Jalan Pembangunan, widened south of Jalan Pembangunan, flare-in (122 -> 134), and south standard section
-      const swTrapSegs: Array<[number, number, number, number, number, number]> = [
-        [uNormMin, uNormMax, WIDEN_S_START, uWideMin, uWideMax, WIDEN_S_FLAT_START],
-        [uWideMin, uWideMax, WIDEN_S_FLAT_START, uWideMin, uWideMax, sBeforePembangunan(uWideMin)],
-      ];
-      // Widened north mitered triangle/quad up to Jalan Pembangunan north edge
-      const swNorthMiter = new THREE.Mesh(
-        createMiteredSlabGeo(uWideMin, uWideMax, WIDEN_S_FLAT_START, WIDEN_S_FLAT_START, sBeforePembangunan(uWideMin), sBeforePembangunan(uWideMax), 0, 0.18),
-        concreteSideMat
-      );
-      swNorthMiter.receiveShadow = true;
-      jalanGroup.add(swNorthMiter);
-      const swNorthMiterTop = new THREE.Mesh(
-        createMiteredTopGeo(uWideMin, uWideMax, WIDEN_S_FLAT_START, WIDEN_S_FLAT_START, sBeforePembangunan(uWideMin), sBeforePembangunan(uWideMax), 0.184, 1.72, 2.2),
-        concreteMat
-      );
-      swNorthMiterTop.receiveShadow = true;
-      jalanGroup.add(swNorthMiterTop);
-
-      // Widened south mitered section from Jalan Pembangunan south edge to WIDEN_S_FLAT_END
-      const swSouthMiter = new THREE.Mesh(
-        createMiteredSlabGeo(uWideMin, uWideMax, sAfterPembangunan(uWideMin), sAfterPembangunan(uWideMax), WIDEN_S_FLAT_END, WIDEN_S_FLAT_END, 0, 0.18),
-        concreteSideMat
-      );
-      swSouthMiter.receiveShadow = true;
-      jalanGroup.add(swSouthMiter);
-      const swSouthMiterTop = new THREE.Mesh(
-        createMiteredTopGeo(uWideMin, uWideMax, sAfterPembangunan(uWideMin), sAfterPembangunan(uWideMax), WIDEN_S_FLAT_END, WIDEN_S_FLAT_END, 0.184, 1.72, 2.2),
-        concreteMat
-      );
-      swSouthMiterTop.receiveShadow = true;
-      jalanGroup.add(swSouthMiterTop);
-
-      // Flare-out (27..36), flare-in (122..134), and far south straight section (134..halfRoadLen)
-      for (const [ax0, ax1, az, bx0, bx1, bz] of [
-        swTrapSegs[0],
-        [uWideMin, uWideMax, WIDEN_S_FLAT_END, uNormMin, uNormMax, WIDEN_S_END] as const,
-        [uNormMin, uNormMax, WIDEN_S_END, uNormMin, uNormMax, halfRoadLen] as const,
-      ]) {
-        const sMesh = new THREE.Mesh(buildQuadSlabGeo(ax0, ax1, az, bx0, bx1, bz, 0, 0.18), concreteSideMat);
-        sMesh.receiveShadow = true;
-        jalanGroup.add(sMesh);
-        const tMesh = new THREE.Mesh(buildQuadTopGeo(ax0, ax1, az, bx0, bx1, bz, 0.184, 1.72, 2.2), concreteMat);
-        tMesh.receiveShadow = true;
-        jalanGroup.add(tMesh);
-      }
-
-      // Solar PV clusters on SW sidewalk (shifted onto widened sidewalk where s > 27)
-      for (const sc of [
-        { s: -50.0, len: 5.5, u: -10.65 },
-        { s: -36.0, len: 5.5, u: -10.65 },
-        { s: -28.0, len: 4.5, u: -10.65 },
-        { s: -14.0, len: 5.0, u: -10.65 },
-        { s: ZEBRA_1_S, len: 5.5, u: -10.65 },
-        { s: HALTE_S, len: 9.0, u: -10.65 },
-        { s: RVM_S, len: 5.5, u: -10.65 },
-        { s: ZEBRA_2_S, len: 5.5, u: -10.65 },
-        { s: 42.0, len: 5.0, u: -20.65 },
-        { s: 94.0, len: 5.5, u: -20.65 },
-      ]) {
-        const s0 = sc.s - sc.len / 2;
-        const s1 = sc.s + sc.len / 2;
-        if (cuts.some(([c0, c1]) => s1 > c0 - 0.5 && s0 < c1 + 0.5)) continue;
-        const pvCluster = new THREE.Mesh(track(new THREE.PlaneGeometry(2.05, sc.len)), solarMat);
-        pvCluster.rotation.x = -Math.PI / 2;
-        pvCluster.position.set(sc.u, 0.189, sc.s);
-        pvCluster.receiveShadow = true;
-        jalanGroup.add(pvCluster);
-      }
-
-      // Helper for straight or diagonal skewed tactile & grating strips
-      const addSkewedStrip = (ax: number, az: number, bx: number, bz: number, width: number, yPos: number, mat: THREE.Material) => {
-        const dx = bx - ax;
-        const dz = bz - az;
-        const len = Math.hypot(dx, dz);
-        if (len < 0.3) return;
-        const mesh = new THREE.Mesh(track(new THREE.BoxGeometry(width, 0.02, len)), mat);
-        mesh.position.set((ax + bx) / 2, yPos, (az + bz) / 2);
-        mesh.rotation.y = Math.atan2(dx, dz);
-        jalanGroup.add(mesh);
-      };
-
-      // SW Yellow Tactile Guiding Block (continuous across cuts, flare-out, Jalan Pembangunan corner, and flare-in)
-      const guideNormU = -TACTILE_GUIDE_U; // -9.15
-      const guideWideU = -19.15;
-      const pembNorthCornerWideS = guideWideU + pembNorthGuideZ * Math.SQRT2;
-      const pembSouthCornerWideS = guideWideU + pembSouthGuideZ * Math.SQRT2;
-
-      const swNorthPieces = splitIntervalByCuts(-halfRoadLen, WIDEN_S_START, cuts);
-      swNorthPieces.forEach(([gsMin, gsMax], idx) => {
-        addSkewedStrip(guideNormU, gsMin, guideNormU, gsMax, 0.62, 0.19, tactileGuideMat);
-        if (idx > 0) addWarningPad(guideNormU, gsMin, 0.192);
-        addWarningPad(guideNormU, gsMax, 0.192);
-      });
-      addSkewedStrip(guideNormU, WIDEN_S_START, guideWideU, WIDEN_S_FLAT_START, 0.62, 0.19, tactileGuideMat);
-      addWarningPad(guideWideU, WIDEN_S_FLAT_START, 0.192);
-      addSkewedStrip(guideWideU, WIDEN_S_FLAT_START, guideWideU, pembNorthCornerWideS, 0.62, 0.19, tactileGuideMat);
-      addWarningPad(guideWideU, pembNorthCornerWideS, 0.192);
-      addWarningPad(guideWideU, pembSouthCornerWideS, 0.192);
-      addSkewedStrip(guideWideU, pembSouthCornerWideS, guideWideU, WIDEN_S_FLAT_END, 0.62, 0.19, tactileGuideMat);
-      addWarningPad(guideWideU, WIDEN_S_FLAT_END, 0.192);
-      addSkewedStrip(guideWideU, WIDEN_S_FLAT_END, guideNormU, WIDEN_S_END, 0.62, 0.19, tactileGuideMat);
-      addWarningPad(guideNormU, WIDEN_S_END, 0.192);
-      addSkewedStrip(guideNormU, WIDEN_S_END, guideNormU, halfRoadLen, 0.62, 0.19, tactileGuideMat);
-
-      // SW Galvanized Steel Grating along curb (-7.95 outside flare, -17.95 inside widened corridor)
-      const grateNormU = -(SIDEWALK_INNER_U + 0.35);
-      const grateWideU = WIDEN_SW_INNER_U - 0.35;
-      for (const [grMin, grMax] of splitIntervalByCuts(-halfRoadLen, WIDEN_S_START, cuts)) {
-        addSkewedStrip(grateNormU, grMin, grateNormU, grMax, 0.62, 0.188, gratingMat);
-      }
-      addSkewedStrip(grateNormU, WIDEN_S_START, grateWideU, WIDEN_S_FLAT_START, 0.62, 0.188, gratingMat);
-      addSkewedStrip(grateWideU, WIDEN_S_FLAT_START, grateWideU, sBeforePembangunan(grateWideU) - 0.25, 0.62, 0.188, gratingMat);
-      addSkewedStrip(grateWideU, sAfterPembangunan(grateWideU) + 0.25, grateWideU, WIDEN_S_FLAT_END, 0.62, 0.188, gratingMat);
-      addSkewedStrip(grateWideU, WIDEN_S_FLAT_END, grateNormU, WIDEN_S_END, 0.62, 0.188, gratingMat);
-      addSkewedStrip(grateNormU, WIDEN_S_END, grateNormU, halfRoadLen, 0.62, 0.188, gratingMat);
     }
 
-    // Wide Rear Pedestrian Promenade Tactile Branch behind Halte (u = ±HALTE_BYPASS_U, 4.08m clear walkway)
-    const guideU = side * TACTILE_GUIDE_U;
-    const bypassU = side * HALTE_BYPASS_U;
-    const bypassStartS = HALTE_S - 7.8;
-    const bypassEndS = HALTE_S + 7.8;
+    // Wide Rear Pedestrian Promenade Tactile Branch behind Halte (NE u=22.45 at s=7.5 / SW u=-12.45 at s=44.5)
+    const halteS = side === 1 ? HALTE_NE_S : HALTE_SW_S;
+    const guideU = side === 1 ? NE_TACTILE_WIDE_U : -TACTILE_GUIDE_U;
+    const bypassU = side === 1 ? NE_HALTE_BYPASS_U : -HALTE_BYPASS_U;
+    const bypassStartS = halteS - 7.8;
+    const bypassEndS = halteS + 7.8;
     const bypassStrip = new THREE.Mesh(
       track(new THREE.BoxGeometry(0.58, 0.02, bypassEndS - bypassStartS)),
       tactileBranchMat
     );
-    bypassStrip.position.set(bypassU, 0.19, HALTE_S);
+    bypassStrip.position.set(bypassU, 0.19, halteS);
     jalanGroup.add(bypassStrip);
 
     // Perpendicular connectors at north/south ends of Halte connecting main path to rear bypass
@@ -1451,21 +1591,21 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     }
   }
 
-  // Connecting tactile guide path + warning pads from Sekolah X gate (u = 14.3 -> 9.15 at s = SCHOOL_GATE_S)
+  // Connecting tactile guide path + warning pads from Sekolah X gate (u = 24.3 -> 19.15 at s = SCHOOL_GATE_S)
   const gateTactile = new THREE.Mesh(
     track(new THREE.BoxGeometry(0.62, 0.02, 5.15)),
     tactileBranchMat
   );
   gateTactile.rotation.y = Math.PI / 2;
-  gateTactile.position.set(11.72, 0.19, SCHOOL_GATE_S);
+  gateTactile.position.set((NE_TACTILE_WIDE_U + 24.3) / 2, 0.19, SCHOOL_GATE_S);
   jalanGroup.add(gateTactile);
-  addWarningPad(TACTILE_GUIDE_U, SCHOOL_GATE_S, 0.192);
-  addWarningPad(14.3, SCHOOL_GATE_S, 0.192);
+  addWarningPad(NE_TACTILE_WIDE_U, SCHOOL_GATE_S, 0.192);
+  addWarningPad(24.3, SCHOOL_GATE_S, 0.192);
 
   // Connecting tactile guide paths + warning pads to every Smart RVM along Jalan Pendidikan
   for (const rSpec of RVM_ZONE_SPECS) {
     const rSide = rSpec.side === 'ne' ? 1 : -1;
-    const guideRefU = Math.abs(rSpec.u) > 16.0 ? -19.15 : rSide * TACTILE_GUIDE_U;
+    const guideRefU = Math.abs(rSpec.u) > 16.0 ? NE_TACTILE_WIDE_U : rSide * TACTILE_GUIDE_U;
     const branchSpan = Math.abs(rSpec.u - guideRefU) - 0.5;
     const rvmBranch = new THREE.Mesh(
       track(new THREE.BoxGeometry(0.58, 0.02, branchSpan)),
@@ -1478,20 +1618,45 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     addWarningPad(rSpec.u - rSide * 0.75, rSpec.s, 0.192);
   }
 
-  // Connecting tactile guide paths + warning pads to Zebra Crossings 1 & 2 on both sidewalks
-  for (const side of [-1, 1] as const) {
-    for (const zS of [ZEBRA_1_S, ZEBRA_2_S]) {
-      const crossLead = new THREE.Mesh(
-        track(new THREE.BoxGeometry(0.62, 0.02, 1.5)),
-        tactileBranchMat
-      );
-      crossLead.rotation.y = Math.PI / 2;
-      crossLead.position.set(side * 8.4, 0.19, zS);
-      jalanGroup.add(crossLead);
-      addWarningPad(side * TACTILE_GUIDE_U, zS, 0.192);
-      addWarningPad(side * 7.85, zS, 0.192);
-    }
-  }
+  // Connecting tactile guide paths + warning pads to Zebra Crossings 1 & 2 on both sidewalks + central paved median at Zebra 2
+  const z1LeadSW = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.02, 1.5)), tactileBranchMat);
+  z1LeadSW.rotation.y = Math.PI / 2;
+  z1LeadSW.position.set(-8.4, 0.19, ZEBRA_1_S);
+  jalanGroup.add(z1LeadSW);
+  addWarningPad(-TACTILE_GUIDE_U, ZEBRA_1_S, 0.192);
+  addWarningPad(-7.85, ZEBRA_1_S, 0.192);
+
+  const z1LeadNE = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.02, 1.5)), tactileBranchMat);
+  z1LeadNE.rotation.y = Math.PI / 2;
+  z1LeadNE.position.set(18.4, 0.19, ZEBRA_1_S);
+  jalanGroup.add(z1LeadNE);
+  addWarningPad(NE_TACTILE_WIDE_U, ZEBRA_1_S, 0.192);
+  addWarningPad(17.85, ZEBRA_1_S, 0.192);
+
+  // Zebra 2 (under Jalan Layang, s = 68.5): SW lead connects directly onto the widened left sidewalk landing,
+  // extended center median tactile links across u in [0.15, 10.15], and NE lead connects at s = 70.6!
+  const z2SwLeadS = ZEBRA_2_S;
+  const z2LeadSW = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.02, 1.75)), tactileBranchMat);
+  z2LeadSW.rotation.y = Math.PI / 2;
+  z2LeadSW.position.set(-8.3, 0.19, z2SwLeadS);
+  jalanGroup.add(z2LeadSW);
+  addWarningPad(-TACTILE_GUIDE_U, z2SwLeadS, 0.192);
+  addWarningPad(-7.7, z2SwLeadS, 0.192);
+
+  const z2NeLeadS = ZEBRA_2_S + 2.1;
+  const z2LeadNE = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.02, 1.5)), tactileBranchMat);
+  z2LeadNE.rotation.y = Math.PI / 2;
+  z2LeadNE.position.set(18.4, 0.19, z2NeLeadS);
+  jalanGroup.add(z2LeadNE);
+  addWarningPad(NE_TACTILE_WIDE_U, z2NeLeadS, 0.192);
+  addWarningPad(17.85, z2NeLeadS, 0.192);
+
+  const z2MedTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.02, 10.0)), tactileBranchMat);
+  z2MedTactile.rotation.y = Math.PI / 2;
+  z2MedTactile.position.set(5.15, 0.19, ZEBRA_2_S);
+  jalanGroup.add(z2MedTactile);
+  addWarningPad(0.25, ZEBRA_2_S, 0.192);
+  addWarningPad(10.05, ZEBRA_2_S, 0.192);
 
   // 4. Zebra Crossings & Smart Pelican Crossings (reusable helper for Jalan Pendidikan, Jalan Pembangunan & Jalan Citra Bakti)
   const pelicans: Record<'zebra_1' | 'zebra_2', PelicanHandles> = {} as Record<
@@ -1507,10 +1672,15 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     roadHalfW: number,
     poleLatOffset: number,
     tactileLatOffset: number | null,
-    withMedianGap: boolean
+    withMedianGap: boolean,
+    asym?: { posHalfW: number; posPoleOffset: number; posTactileOffset: number }
   ): PelicanHandles => {
+    const posHalfW = asym?.posHalfW ?? roadHalfW;
+    const posPoleOff = asym?.posPoleOffset ?? poleLatOffset;
+    const posTactileOff = asym?.posTactileOffset ?? tactileLatOffset;
+
     // Zebra stripes across carriageway
-    for (let lx = -(roadHalfW - 0.6); lx <= roadHalfW - 0.6 + 0.01; lx += 1.15) {
+    for (let lx = -(roadHalfW - 0.6); lx <= posHalfW - 0.32 + 0.01; lx += 1.15) {
       if (withMedianGap && Math.abs(lx) < 1.3) continue;
       const stripe = new THREE.Mesh(track(new THREE.PlaneGeometry(0.65, 4.0)), whitePaintMat);
       stripe.rotation.x = -Math.PI / 2;
@@ -1519,16 +1689,18 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     }
 
     // White stop lines strictly upstream of each carriageway
-    const laneCenter = withMedianGap ? 4.4 : roadHalfW * 0.5;
-    const laneW = withMedianGap ? 6.0 : roadHalfW - 0.8;
-    const stopLineSW = new THREE.Mesh(track(new THREE.PlaneGeometry(laneW, 0.36)), whitePaintMat);
+    const negLaneCenter = withMedianGap ? 4.4 : roadHalfW * 0.5;
+    const negLaneW = withMedianGap ? 6.0 : roadHalfW - 0.8;
+    const stopLineSW = new THREE.Mesh(track(new THREE.PlaneGeometry(negLaneW, 0.36)), whitePaintMat);
     stopLineSW.rotation.x = -Math.PI / 2;
-    stopLineSW.position.set(-laneCenter, 0.06, zCenter - STOP_LINE_OFFSET);
+    stopLineSW.position.set(-negLaneCenter, 0.06, zCenter - STOP_LINE_OFFSET);
     parent.add(stopLineSW);
 
-    const stopLineNE = new THREE.Mesh(track(new THREE.PlaneGeometry(laneW, 0.36)), whitePaintMat);
+    const posLaneCenter = withMedianGap ? 4.4 : posHalfW * 0.5;
+    const posLaneW = withMedianGap ? 6.0 : posHalfW - 0.7;
+    const stopLineNE = new THREE.Mesh(track(new THREE.PlaneGeometry(posLaneW, 0.36)), whitePaintMat);
     stopLineNE.rotation.x = -Math.PI / 2;
-    stopLineNE.position.set(laneCenter, 0.06, zCenter + STOP_LINE_OFFSET);
+    stopLineNE.position.set(posLaneCenter, 0.06, zCenter + STOP_LINE_OFFSET);
     parent.add(stopLineNE);
 
     // Smart LED Road Studs (Mata Kucing Pintar) embedded on both outer edges of zebra crossing
@@ -1542,7 +1714,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     );
     const studGeo = track(new THREE.BoxGeometry(0.18, 0.05, 0.18));
     for (const edgeS of [zCenter - 2.25, zCenter + 2.25]) {
-      for (let lx = -(roadHalfW - 0.4); lx <= roadHalfW - 0.4 + 0.01; lx += 1.2) {
+      for (let lx = -(roadHalfW - 0.4); lx <= posHalfW - 0.35 + 0.01; lx += 1.2) {
         if (withMedianGap && Math.abs(lx) < 1.3) continue;
         const stud = new THREE.Mesh(studGeo, roadStudMat);
         stud.position.set(lx, 0.06, edgeS);
@@ -1551,10 +1723,12 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     }
 
     // Tactile lead-in branches from sidewalk guide line to zebra edge (if requested)
-    if (tactileLatOffset !== null) {
-      const leadLen = Math.max(0.8, tactileLatOffset - roadHalfW);
-      const leadCenter = roadHalfW + leadLen / 2;
+    if (tactileLatOffset !== null && posTactileOff !== null) {
       for (const side of [-1, 1] as const) {
+        const edgeU = side === 1 ? posHalfW : roadHalfW;
+        const tOff = side === 1 ? posTactileOff : tactileLatOffset;
+        const leadLen = Math.max(0.8, tOff - edgeU);
+        const leadCenter = edgeU + leadLen / 2;
         const crossLead = new THREE.Mesh(
           track(new THREE.BoxGeometry(0.58, 0.02, leadLen)),
           tactileBranchMat
@@ -1562,8 +1736,8 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
         crossLead.rotation.y = Math.PI / 2;
         crossLead.position.set(side * leadCenter, 0.19, zCenter);
         parent.add(crossLead);
-        addWarningPadTo(parent, side * tactileLatOffset, zCenter, 0.192);
-        addWarningPadTo(parent, side * (roadHalfW + 0.3), zCenter, 0.192);
+        addWarningPadTo(parent, side * tOff, zCenter, 0.192);
+        addWarningPadTo(parent, side * (edgeU + 0.3), zCenter, 0.192);
       }
     }
 
@@ -1607,8 +1781,9 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
 
     for (const side of [-1, 1] as const) {
       const poleGrp = new THREE.Group();
+      const pOff = side === 1 ? posPoleOff : poleLatOffset;
       // Offset alongside the zebra edge (never on top of the tactile cross-lead strip!)
-      poleGrp.position.set(side * poleLatOffset, 0.18, zCenter - side * 2.45);
+      poleGrp.position.set(side * pOff, 0.18, zCenter - side * 2.45);
       if (side === -1) poleGrp.rotation.y = Math.PI;
 
       const mast = new THREE.Mesh(track(new THREE.CylinderGeometry(0.08, 0.09, 4.1, 10)), poleMat);
@@ -1673,8 +1848,179 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     };
   };
 
-  pelicans.zebra_1 = createRoadPelican(jalanGroup, 'zebra_1', ZEBRA_1_S, ROAD_HALF_WIDTH, 8.15, null, true);
-  pelicans.zebra_2 = createRoadPelican(jalanGroup, 'zebra_2', ZEBRA_2_S, ROAD_HALF_WIDTH, 8.15, null, true);
+  // Dedicated widened-corridor Zebra + Smart Pelican builder for Jalan Pendidikan (SW u in [-7.6,-0.2] & NE u in [+0.2,+17.6])
+  const createWidenedPendPelican = (
+    id: string,
+    sCenter: number,
+    opts?: {
+      withPavedMedian?: boolean;
+      includeCenterStopLine?: boolean;
+      swPoleS?: number;
+      nePoleS?: number;
+    }
+  ): PelicanHandles => {
+    const withPavedMedian = opts?.withPavedMedian ?? false;
+    const includeCenterStopLine = opts?.includeCenterStopLine ?? true;
+
+    for (let lx = -7.0; lx <= 17.2 + 0.01; lx += 1.15) {
+      if (withPavedMedian && lx > -0.75 && lx < 11.15) continue;
+      const stripe = new THREE.Mesh(track(new THREE.PlaneGeometry(0.65, 4.0)), whitePaintMat);
+      stripe.rotation.x = -Math.PI / 2;
+      stripe.position.set(lx, 0.058, sCenter);
+      jalanGroup.add(stripe);
+    }
+
+    // SW lanes (right side) drive -s (toward camera): stop line sits at sCenter + STOP_LINE_OFFSET
+    const stopLineSW = new THREE.Mesh(track(new THREE.PlaneGeometry(6.4, 0.36)), whitePaintMat);
+    stopLineSW.rotation.x = -Math.PI / 2;
+    stopLineSW.position.set(-4.0, 0.06, sCenter + STOP_LINE_OFFSET);
+    jalanGroup.add(stopLineSW);
+
+    // Jalan Layang approach (u = 4.5) drives -s: stop line sits at sCenter + STOP_LINE_OFFSET
+    if (includeCenterStopLine) {
+      const stopLineCenter = new THREE.Mesh(track(new THREE.PlaneGeometry(6.8, 0.36)), whitePaintMat);
+      stopLineCenter.rotation.x = -Math.PI / 2;
+      stopLineCenter.position.set(4.5, 0.06, sCenter + STOP_LINE_OFFSET);
+      jalanGroup.add(stopLineCenter);
+    }
+
+    // NE ground lanes (left of green median, u = 14.2) drive +s (away from camera): stop line sits at sCenter - STOP_LINE_OFFSET
+    const stopLineNE = new THREE.Mesh(track(new THREE.PlaneGeometry(6.4, 0.36)), whitePaintMat);
+    stopLineNE.rotation.x = -Math.PI / 2;
+    stopLineNE.position.set(14.2, 0.06, sCenter - STOP_LINE_OFFSET);
+    jalanGroup.add(stopLineNE);
+
+    const roadStudMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.4,
+        roughness: 0.2,
+      })
+    );
+    const studGeo = track(new THREE.BoxGeometry(0.18, 0.05, 0.18));
+    for (const edgeS of [sCenter - 2.25, sCenter + 2.25]) {
+      for (let lx = -7.2; lx <= 17.2 + 0.01; lx += 1.2) {
+        if (withPavedMedian && lx > -0.65 && lx < 11.05) continue;
+        const stud = new THREE.Mesh(studGeo, roadStudMat);
+        stud.position.set(lx, 0.06, edgeS);
+        jalanGroup.add(stud);
+      }
+    }
+
+    const amberBeaconMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.25,
+        roughness: 0.2,
+      })
+    );
+    const pedRedMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xef4444,
+        emissive: 0xef4444,
+        emissiveIntensity: 1.3,
+        roughness: 0.25,
+      })
+    );
+    const pedGreenMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0x22c55e,
+        emissive: 0x22c55e,
+        emissiveIntensity: 0.1,
+        roughness: 0.25,
+      })
+    );
+    const signEmissiveMat = track(
+      new THREE.MeshStandardMaterial({
+        map: warningSignTex,
+        emissive: 0xfef08a,
+        emissiveMap: warningSignTex,
+        emissiveIntensity: 0.15,
+        roughness: 0.4,
+      })
+    );
+
+    const poleMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.35 }));
+    const yellowBtnMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 }));
+
+    for (const [side, poleU] of [
+      [-1, -8.15],
+      [1, 18.15],
+    ] as const) {
+      const poleGrp = new THREE.Group();
+      const poleS =
+        side === -1
+          ? opts?.swPoleS ?? sCenter - side * 2.45
+          : opts?.nePoleS ?? sCenter - side * 2.45;
+      poleGrp.position.set(poleU, 0.18, poleS);
+      if (side === -1) poleGrp.rotation.y = Math.PI;
+
+      const mast = new THREE.Mesh(track(new THREE.CylinderGeometry(0.08, 0.09, 4.1, 10)), poleMat);
+      mast.position.y = 2.05;
+      mast.castShadow = true;
+      poleGrp.add(mast);
+
+      const panel = new THREE.Mesh(track(new THREE.BoxGeometry(0.75, 0.05, 0.6)), solarMat);
+      panel.position.set(0, 4.22, 0);
+      panel.rotation.x = 0.28;
+      poleGrp.add(panel);
+
+      const beacon = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 12, 12)), amberBeaconMat);
+      beacon.position.set(0, 3.85, 0.12);
+      poleGrp.add(beacon);
+
+      const sign = new THREE.Mesh(track(new THREE.BoxGeometry(0.65, 0.65, 0.06)), signEmissiveMat);
+      sign.position.set(0, 3.15, 0.12);
+      poleGrp.add(sign);
+
+      const sigBox = new THREE.Mesh(track(new THREE.BoxGeometry(0.32, 0.56, 0.22)), poleMat);
+      sigBox.position.set(-0.24, 2.35, 0);
+      poleGrp.add(sigBox);
+
+      const redLamp = new THREE.Mesh(track(new THREE.CircleGeometry(0.09, 12)), pedRedMat);
+      redLamp.position.set(-0.41, 2.48, 0);
+      redLamp.rotation.y = -Math.PI / 2;
+      poleGrp.add(redLamp);
+
+      const greenLamp = new THREE.Mesh(track(new THREE.CircleGeometry(0.09, 12)), pedGreenMat);
+      greenLamp.position.set(-0.41, 2.22, 0);
+      greenLamp.rotation.y = -Math.PI / 2;
+      poleGrp.add(greenLamp);
+
+      const btnBox = new THREE.Mesh(track(new THREE.BoxGeometry(0.22, 0.34, 0.18)), yellowBtnMat);
+      btnBox.position.set(-0.14, 1.1, 0);
+      poleGrp.add(btnBox);
+
+      const pushDisc = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.055, 0.055, 0.04, 12)),
+        new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.7, roughness: 0.25 })
+      );
+      pushDisc.rotation.z = Math.PI / 2;
+      pushDisc.position.set(-0.26, 1.06, 0);
+      poleGrp.add(pushDisc);
+
+      jalanGroup.add(poleGrp);
+    }
+
+    return {
+      id,
+      amberBeaconMats: [amberBeaconMat],
+      pedRedMats: [pedRedMat],
+      pedGreenMats: [pedGreenMat],
+      roadStudMats: [roadStudMat],
+      signEmissiveMat,
+    };
+  };
+
+  pelicans.zebra_1 = createWidenedPendPelican('zebra_1', ZEBRA_1_S);
+  pelicans.zebra_2 = createWidenedPendPelican('zebra_2', ZEBRA_2_S, {
+    withPavedMedian: true,
+    includeCenterStopLine: false,
+    swPoleS: ZEBRA_2_S - 2.7,
+    nePoleS: ZEBRA_2_S + 2.7,
+  });
 
   // 5. Dense Smart Retractable Bollards Placed Directly on Sidewalk Edge (every 1.35m)
   const bollards: Record<string, BollardVisualHandles> = {};
@@ -1882,8 +2228,9 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
 
     const cGrp = new THREE.Group();
     cGrp.position.set(cSpec.u, 0.18, cSpec.s);
-    // Point camera inward across the sidewalk toward the tactile guiding path
-    cGrp.rotation.y = cSpec.side === 'ne' ? -Math.PI / 2 : Math.PI / 2;
+    // Point camera inward across the sidewalk toward the tactile guiding path (and angle gate CCTV toward entrance)
+    cGrp.rotation.y =
+      cSpec.id === 'cctv-gate' ? -Math.PI / 2 - 0.35 : cSpec.side === 'ne' ? -Math.PI / 2 : Math.PI / 2;
 
     const pole = new THREE.Mesh(cctvMastGeo, darkBaseMat);
     pole.position.set(0, 2.1, 0);
@@ -2165,8 +2512,8 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     };
   };
 
-  buildHalte('halte_ne', HALTE_S, HALTE_NE_U, -1);
-  buildHalte('halte_sw', HALTE_S, HALTE_SW_U, 1);
+  buildHalte('halte_ne', HALTE_NE_S, HALTE_NE_U, -1);
+  buildHalte('halte_sw', HALTE_SW_S, HALTE_SW_U, 1);
 
   // 8. Full-Corridor Solar Streetlights & 20 KM/J Speed-Limit Signs along Jalan Pendidikan
   const streetPointLights: THREE.PointLight[] = [];
@@ -2185,7 +2532,8 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     y: number,
     z: number,
     armDirX: number,
-    rotY = 0
+    rotY = 0,
+    interactive = true
   ) => {
     const pole = new THREE.Group();
     pole.position.set(x, y, z);
@@ -2196,12 +2544,41 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     const arm = new THREE.Mesh(track(new THREE.BoxGeometry(1.4, 0.08, 0.1)), darkBaseMat);
     arm.position.set(armDirX * 0.65, 5.3, 0);
     pole.add(arm);
-    const bulb = new THREE.Mesh(track(new THREE.BoxGeometry(0.45, 0.08, 0.25)), streetLightLampMat);
+    const lampMat = interactive ? track(streetLightLampMat.clone()) : streetLightLampMat;
+    const bulb = new THREE.Mesh(track(new THREE.BoxGeometry(0.45, 0.08, 0.25)), lampMat);
     bulb.position.set(armDirX * 1.2, 5.24, 0);
     pole.add(bulb);
     const solarCap = new THREE.Mesh(track(new THREE.BoxGeometry(0.7, 0.05, 0.5)), solarMat);
     solarCap.position.set(0, 5.48, 0);
     pole.add(solarCap);
+
+    if (interactive) {
+      const haloMat = track(
+        new THREE.MeshBasicMaterial({
+          color: 0x7dd3fc,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      const haloMesh = new THREE.Mesh(lampHaloGeo, haloMat);
+      haloMesh.position.set(armDirX * 1.2, 5.16, 0);
+      haloMesh.visible = false;
+      pole.add(haloMesh);
+      streetLamps.push({
+        pole,
+        bulbMesh: bulb,
+        lampMat,
+        haloMesh,
+        haloMat,
+        worldBasePos: new THREE.Vector3(),
+        worldBulbPos: new THREE.Vector3(),
+        boostTimer: 0,
+        glowStrength: 0,
+      });
+    }
+
     parent.add(pole);
   };
   const buildSpeedSign = (parent: THREE.Object3D, x: number, y: number, z: number, rotY: number) => {
@@ -2217,49 +2594,50 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     parent.add(sGrp);
   };
 
-  for (let s = -56; s <= 112; s += 14) {
+  for (let s = -56; s <= 140; s += 14) {
     for (const side of [-1, 1] as const) {
-      const poleU = side === -1 && s >= 34 && s <= 126 ? -24.0 : side * 14.0;
+      const poleU = side === 1 ? 24.0 : -14.0;
       const wz = (s - poleU) * Math.SQRT1_2;
       if (wz > pembNorthZ - 1.5 && wz < pembSouthZ + 1.5) continue;
       if (side === 1 && s > sCitraAtU(poleU, -10.5) && s < sCitraAtU(poleU, 10.5)) continue;
+      if (side === -1 && Math.abs(s - HALTE_SW_S) < 6.5) continue;
       if (pendSideRoadCuts[side === 1 ? 'ne' : 'sw'].some(([c0, c1]) => s > c0 - 1.5 && s < c1 + 1.5)) continue;
       buildStreetLightPole(jalanGroup, poleU, 0.18, s, -side);
 
       if (side === 1 && (s === -28 || s === -14 || s === 14 || s === 28)) {
         const pt = new THREE.PointLight(0xffedd5, 0, 28, 1.5);
-        pt.position.set(side * 11.2, 5.0, s);
+        pt.position.set(poleU - 2.8, 5.0, s);
         jalanGroup.add(pt);
         streetPointLights.push(pt);
       }
     }
   }
-  // Place 20 KM/J signs cleanly at u = ±10.35 (and u = -20.35 on widened SW sidewalk)
-  for (const sSignS of [-44, -18, 2, 29, 44]) {
-    const wzNE = (sSignS - 10.35) * Math.SQRT1_2;
-    if ((wzNE < pembNorthZ - 1 || wzNE > pembSouthZ + 1) && sSignS < sCitraAtU(10.35, -8.5)) {
+  // Place 20 KM/J signs cleanly at u = -10.35 (SW) and u = 20.35 (NE)
+  for (const sSignS of [-44, -18, 2, 29, 39]) {
+    const neSignU = 10.35 + getNeGroundLaneOffset(sSignS);
+    const wzNE = (sSignS - neSignU) * Math.SQRT1_2;
+    if ((wzNE < pembNorthZ - 1 || wzNE > pembSouthZ + 1) && sSignS < sCitraAtU(neSignU, -10.5)) {
       if (!(sSignS > 0 && sSignS < 15.5)) {
-        buildSpeedSign(jalanGroup, 10.35, 0.18, sSignS, Math.PI);
+        buildSpeedSign(jalanGroup, neSignU, 0.18, sSignS, Math.PI);
       }
     }
-    const swSignU = sSignS >= 27 && sSignS <= 134 ? (sSignS >= 36 ? -20.35 : -10.35) : -10.35;
-    if (sSignS >= 27 && sSignS < 36) continue;
-    const wzSW = (sSignS - swSignU) * Math.SQRT1_2;
+    const wzSW = (sSignS + 10.35) * Math.SQRT1_2;
     if ((wzSW < pembNorthZ - 1 || wzSW > pembSouthZ + 1) && !(sSignS > -27 && sSignS < -17)) {
-      if (!(sSignS > 0 && sSignS < 15.5)) {
-        buildSpeedSign(jalanGroup, swSignU, 0.18, sSignS, 0);
+      if (Math.abs(sSignS - HALTE_SW_S) > 7.5) {
+        buildSpeedSign(jalanGroup, -10.35, 0.18, sSignS, 0);
       }
     }
   }
 
-  // 9. Detailed Sekolah X Compound (Upper-Right Triangular Zone bounded by Jalan Pendidikan & Jalan Citra Bakti II)
+  // 9. Detailed Sekolah X Compound (Upper-Right Triangular Zone bounded by widened NE Jalan Pendidikan & Jalan Citra Bakti II)
   const schoolGroup = new THREE.Group();
   worldGroup.add(schoolGroup);
 
+  const schoolFrontU = 14.75 + SCHOOL_U_SHIFT; // 24.75, strictly behind widened NE sidewalk (24.5)
   const schoolShape = new THREE.Shape();
-  const pA = suToWorld(-26, 14.75);
-  const pB = suToWorld(37.0, 14.75); // Acute southern tip cleanly between Jalan Pendidikan & Jalan Citra Bakti
-  const pC = { x: 35.3, z: -34.0 }; // Cleanly inside Jalan Citra Bakti west sidewalk
+  const pA = suToWorld(-26.0, schoolFrontU);
+  const pB = suToWorld(35.0, schoolFrontU); // Acute southern tip cleanly between widened Jalan Pendidikan & Jalan Citra Bakti
+  const pC = { x: 42.3, z: -49.5 }; // Cleanly inside Jalan Citra Bakti west sidewalk & south of sec_north_wedge
   schoolShape.moveTo(pA.x, -pA.z);
   schoolShape.lineTo(pB.x, -pB.z);
   schoolShape.lineTo(pC.x, -pC.z);
@@ -2319,52 +2697,52 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   addPerimeterEdgeWall(pA, pC);
   addPerimeterEdgeWall(pB, pC);
 
-  // Front School perimeter wall at u = 14.75 (with wide 5.6m Main Gate opening at SCHOOL_GATE_S = -10.0)
+  // Front School perimeter wall at u = 24.75 (with wide 5.6m Main Gate opening at SCHOOL_GATE_S = -10.0)
   // Left wall: s in [-26.0, -12.8] (len 13.2, center -19.4)
   const wallLeft = new THREE.Mesh(track(new THREE.BoxGeometry(0.42, 1.35, 13.2)), wallMat);
-  wallLeft.position.set(14.75, 0.68, -19.4);
+  wallLeft.position.set(schoolFrontU, 0.68, -19.4);
   wallLeft.castShadow = true;
   jalanGroup.add(wallLeft);
   const fenceLeft = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.85, 13.2)), fenceBlueMat);
-  fenceLeft.position.set(14.75, 1.78, -19.4);
+  fenceLeft.position.set(schoolFrontU, 1.78, -19.4);
   jalanGroup.add(fenceLeft);
 
-  // Right wall: s in [-7.2, 37.0] (len 44.2, center 14.9)
-  const wallRight = new THREE.Mesh(track(new THREE.BoxGeometry(0.42, 1.35, 44.2)), wallMat);
-  wallRight.position.set(14.75, 0.68, 14.9);
+  // Right wall: s in [-7.2, 35.0] (len 42.2, center 13.9)
+  const wallRight = new THREE.Mesh(track(new THREE.BoxGeometry(0.42, 1.35, 42.2)), wallMat);
+  wallRight.position.set(schoolFrontU, 0.68, 13.9);
   wallRight.castShadow = true;
   jalanGroup.add(wallRight);
-  const fenceRight = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.85, 44.2)), fenceBlueMat);
-  fenceRight.position.set(14.75, 1.78, 14.9);
+  const fenceRight = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.85, 42.2)), fenceBlueMat);
+  fenceRight.position.set(schoolFrontU, 1.78, 13.9);
   jalanGroup.add(fenceRight);
 
-  for (let ps = -25.5; ps <= 36.5; ps += 4.5) {
+  for (let ps = -25.5; ps <= 34.5; ps += 4.5) {
     if (Math.abs(ps - SCHOOL_GATE_S) < 3.5) continue;
     const post = new THREE.Mesh(track(new THREE.BoxGeometry(0.54, 2.35, 0.54)), wallStoneMat);
-    post.position.set(14.75, 1.18, ps);
+    post.position.set(schoolFrontU, 1.18, ps);
     post.castShadow = true;
     jalanGroup.add(post);
   }
 
-  // Grand Main Gate (Gerbang Utama Sekolah X) at u = 14.75, s = SCHOOL_GATE_S = -10.0
+  // Grand Main Gate (Gerbang Utama Sekolah X) at u = 24.75, s = SCHOOL_GATE_S = -10.0
   for (const ds of [-2.85, 2.85]) {
     const pillarBase = new THREE.Mesh(track(new THREE.BoxGeometry(0.95, 3.6, 0.95)), wallStoneMat);
-    pillarBase.position.set(14.75, 1.8, SCHOOL_GATE_S + ds);
+    pillarBase.position.set(schoolFrontU, 1.8, SCHOOL_GATE_S + ds);
     pillarBase.castShadow = true;
     jalanGroup.add(pillarBase);
 
     const pillarCap = new THREE.Mesh(track(new THREE.BoxGeometry(1.1, 0.24, 1.1)), creamTrimMat);
-    pillarCap.position.set(14.75, 3.7, SCHOOL_GATE_S + ds);
+    pillarCap.position.set(schoolFrontU, 3.7, SCHOOL_GATE_S + ds);
     jalanGroup.add(pillarCap);
 
     const globe = new THREE.Mesh(track(new THREE.SphereGeometry(0.24, 12, 10)), gateLampMat);
-    globe.position.set(14.75, 4.04, SCHOOL_GATE_S + ds);
+    globe.position.set(schoolFrontU, 4.04, SCHOOL_GATE_S + ds);
     jalanGroup.add(globe);
   }
 
   // Overhead Gate Arch Beam & Signage facing Jalan Pendidikan
   const gateArch = new THREE.Mesh(track(new THREE.BoxGeometry(0.66, 0.78, 6.7)), fenceBlueMat);
-  gateArch.position.set(14.75, 3.85, SCHOOL_GATE_S);
+  gateArch.position.set(schoolFrontU, 3.85, SCHOOL_GATE_S);
   gateArch.castShadow = true;
   jalanGroup.add(gateArch);
 
@@ -2372,7 +2750,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     track(new THREE.BoxGeometry(0.74, 1.05, 4.4)),
     new THREE.MeshStandardMaterial({ color: 0xffffff, map: schoolSignTex, roughness: 0.35 })
   );
-  gateArchSign.position.set(14.75, 3.92, SCHOOL_GATE_S);
+  gateArchSign.position.set(schoolFrontU, 3.92, SCHOOL_GATE_S);
   jalanGroup.add(gateArchSign);
 
   // Side Wall School Crest Plaque
@@ -2380,13 +2758,13 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     track(new THREE.BoxGeometry(0.5, 1.15, 3.6)),
     new THREE.MeshStandardMaterial({ color: 0xffffff, map: schoolSignTex, roughness: 0.35 })
   );
-  gatePlaque.position.set(14.95, 1.45, SCHOOL_GATE_S + 5.2);
+  gatePlaque.position.set(schoolFrontU + 0.2, 1.45, SCHOOL_GATE_S + 5.2);
   jalanGroup.add(gatePlaque);
 
   // Open Wrought-Iron Double Gates swung cleanly inward (~72 deg) into campus plaza
   const buildGateLeaf = (hingeS: number, swingDir: 1 | -1) => {
     const leafPivot = new THREE.Group();
-    leafPivot.position.set(14.75, 0.08, hingeS);
+    leafPivot.position.set(schoolFrontU, 0.08, hingeS);
     leafPivot.rotation.y = swingDir * 1.25; // Open inward so entrance is unobstructed
     const leafSign = -swingDir;
     const leafW = 2.25;
@@ -2416,7 +2794,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
 
   // Detailed Pos Satpam (Security Booth just inside left of Main Gate)
   const satpam = new THREE.Group();
-  satpam.position.set(16.65, 0.04, SCHOOL_GATE_S - 4.7);
+  satpam.position.set(16.65 + SCHOOL_U_SHIFT, 0.04, SCHOOL_GATE_S - 4.7);
   const satpamBody = new THREE.Mesh(track(new THREE.BoxGeometry(2.3, 2.45, 2.3)), creamTrimMat);
   satpamBody.position.y = 1.225;
   satpamBody.castShadow = true;
@@ -2440,64 +2818,64 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   // School Campus Paved Walkways & Continuous Laser-Aligned Tactile Guiding Blocks to Gedung Utama Door
   // All campus pedestrian walkways sit flush at topY = 0.18 (matching sidewalk top) so tactile blocks have 0 step/gap!
   const gateWalkway = new THREE.Mesh(track(new THREE.BoxGeometry(8.5, 0.18, 4.2)), walkwayStoneMat);
-  gateWalkway.position.set(18.75, 0.09, SCHOOL_GATE_S);
+  gateWalkway.position.set(18.75 + SCHOOL_U_SHIFT, 0.09, SCHOOL_GATE_S);
   gateWalkway.receiveShadow = true;
   jalanGroup.add(gateWalkway);
 
   const courtyardNorthWalk = new THREE.Mesh(track(new THREE.BoxGeometry(3.4, 0.18, 9.8)), walkwayStoneMat);
-  courtyardNorthWalk.position.set(21.4, 0.09, -6.5);
+  courtyardNorthWalk.position.set(21.4 + SCHOOL_U_SHIFT, 0.09, -6.5);
   courtyardNorthWalk.receiveShadow = true;
   jalanGroup.add(courtyardNorthWalk);
 
   // Dedicated pedestrian walkway alongside the school field/garden leading cleanly to Gedung Utama veranda
   const fieldSideWalk = new THREE.Mesh(track(new THREE.BoxGeometry(11.4, 0.18, 1.5)), walkwayStoneMat);
-  fieldSideWalk.position.set(25.4, 0.09, -2.7);
+  fieldSideWalk.position.set(25.4 + SCHOOL_U_SHIFT, 0.09, -2.7);
   fieldSideWalk.receiveShadow = true;
   jalanGroup.add(fieldSideWalk);
 
   const frontFieldWalk = new THREE.Mesh(track(new THREE.BoxGeometry(2.1, 0.18, 21.5)), walkwayStoneMat);
-  frontFieldWalk.position.set(16.1, 0.09, 0.8);
+  frontFieldWalk.position.set(16.1 + SCHOOL_U_SHIFT, 0.09, 0.8);
   frontFieldWalk.receiveShadow = true;
   jalanGroup.add(frontFieldWalk);
 
   // Continuous Yellow Tactile Guiding Blocks (height = 0.02m) with 90-degree warning dot corners all the way to Gedung Utama door!
-  // 1. From sidewalk threshold (u = 14.3) straight through open gate to courtyard corner (u = 21.4, s = -10.0)
+  // 1. From sidewalk threshold (u = 24.3) straight through open gate to courtyard corner (u = 31.4, s = -10.0)
   const gateEntryTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, 7.1)), tactileBranchMat);
   gateEntryTactile.rotation.y = Math.PI / 2;
-  gateEntryTactile.position.set(17.85, 0.19, SCHOOL_GATE_S);
+  gateEntryTactile.position.set(17.85 + SCHOOL_U_SHIFT, 0.19, SCHOOL_GATE_S);
   jalanGroup.add(gateEntryTactile);
-  addWarningPad(21.4, SCHOOL_GATE_S, 0.192);
+  addWarningPad(21.4 + SCHOOL_U_SHIFT, SCHOOL_GATE_S, 0.192);
 
-  // 2. 90-degree turn south along courtyard walk (u = 21.4, s = -10.0 -> -2.7)
+  // 2. 90-degree turn south along courtyard walk (u = 31.4, s = -10.0 -> -2.7)
   const courtyardTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, 7.3)), tactileBranchMat);
-  courtyardTactile.position.set(21.4, 0.19, -6.35);
+  courtyardTactile.position.set(21.4 + SCHOOL_U_SHIFT, 0.19, -6.35);
   jalanGroup.add(courtyardTactile);
-  addWarningPad(21.4, -2.7, 0.192);
+  addWarningPad(21.4 + SCHOOL_U_SHIFT, -2.7, 0.192);
 
-  // 3. 90-degree turn east along field/garden pedestrian walkway (s = -2.7, u = 21.4 -> 30.1)
+  // 3. 90-degree turn east along field/garden pedestrian walkway (s = -2.7, u = 31.4 -> 40.1)
   const fieldApproachTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, 8.7)), tactileBranchMat);
   fieldApproachTactile.rotation.y = Math.PI / 2;
-  fieldApproachTactile.position.set(25.75, 0.19, -2.7);
+  fieldApproachTactile.position.set(25.75 + SCHOOL_U_SHIFT, 0.19, -2.7);
   jalanGroup.add(fieldApproachTactile);
-  addWarningPad(30.1, -2.7, 0.192);
+  addWarningPad(30.1 + SCHOOL_U_SHIFT, -2.7, 0.192);
 
-  // 4. 90-degree turn south along Gedung Utama ground veranda (u = 30.1, s = -2.7 -> +2.0)
+  // 4. 90-degree turn south along Gedung Utama ground veranda (u = 40.1, s = -2.7 -> +2.0)
   const verandaTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, 4.7)), tactileBranchMat);
-  verandaTactile.position.set(30.1, 0.19, -0.35);
+  verandaTactile.position.set(30.1 + SCHOOL_U_SHIFT, 0.19, -0.35);
   jalanGroup.add(verandaTactile);
-  addWarningPad(30.1, 2.0, 0.192);
+  addWarningPad(30.1 + SCHOOL_U_SHIFT, 2.0, 0.192);
 
-  // 5. Final 90-degree turn east straight into Gedung Utama Main Entrance Double Doors (s = +2.0, u = 30.1 -> 32.0)
+  // 5. Final 90-degree turn east straight into Gedung Utama Main Entrance Double Doors (s = +2.0, u = 40.1 -> 42.0)
   const doorLeadTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, 1.9)), tactileBranchMat);
   doorLeadTactile.rotation.y = Math.PI / 2;
-  doorLeadTactile.position.set(31.05, 0.19, 2.0);
+  doorLeadTactile.position.set(31.05 + SCHOOL_U_SHIFT, 0.19, 2.0);
   jalanGroup.add(doorLeadTactile);
-  addWarningPad(31.85, 2.0, 0.192);
+  addWarningPad(31.85 + SCHOOL_U_SHIFT, 2.0, 0.192);
 
   // 1. Full, Unobstructed School Field (Lapangan Upacara & Olahraga Sekolah X)
-  // Positioned cleanly in front-center courtyard: u in [17.2, 29.2] (12.0m), s in [-1.8, +6.2] (8.0m)
+  // Positioned cleanly in front-center courtyard: u in [27.2, 39.2] (12.0m), s in [-1.8, +6.2] (8.0m)
   const courtGrp = new THREE.Group();
-  courtGrp.position.set(23.2, 0.09, 2.2);
+  courtGrp.position.set(23.2 + SCHOOL_U_SHIFT, 0.09, 2.2);
   const courtSlab = new THREE.Mesh(
     track(new THREE.BoxGeometry(12.0, 0.09, 8.0)),
     new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.85 })
@@ -2539,7 +2917,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
 
   // Ceremonial Flagpole Plaza (Tiang Bendera Merah Putih) between Gate Promenade & Field
   const flagGrp = new THREE.Group();
-  flagGrp.position.set(18.6, 0.04, -5.6);
+  flagGrp.position.set(18.6 + SCHOOL_U_SHIFT, 0.04, -5.6);
   const flagPlinth1 = new THREE.Mesh(track(new THREE.BoxGeometry(2.4, 0.16, 2.4)), wallStoneMat);
   flagPlinth1.position.y = 0.08;
   flagGrp.add(flagPlinth1);
@@ -2569,10 +2947,10 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
 
   // 2. U-Shaped Multi-Story School Buildings (Strictly Behind & Flanking the Field, Zero Overlap)
   const uCampusGrp = new THREE.Group();
-  uCampusGrp.position.set(0, 0.04, 0);
+  uCampusGrp.position.set(SCHOOL_U_SHIFT, 0.04, 0);
   jalanGroup.add(uCampusGrp);
 
-  // A. Gedung Utama (Main Central Building, 3 Stories): u in [32.2, 38.4] (6.2m deep), s in [-3.6, +7.6] (11.2m wide)
+  // A. Gedung Utama (Main Central Building, 3 Stories): u in [32.2, 38.4] local ([42.2, 48.4] global), s in [-3.6, +7.6]
   const mainCenterU = 35.3;
   const mainCenterS = 2.0;
   // Flush ground veranda apron (topY = 0.18 in jalanGroup, i.e., 0.14 inside uCampusGrp)
@@ -2712,9 +3090,9 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     uCampusGrp.add(gablePlug);
   };
 
-  // North Wing: u in [24.0, 32.2], s in [-7.6, -3.6] (faces +s toward field)
+  // North Wing: u in [24.0, 32.2] local ([34.0, 42.2] global), s in [-7.6, -3.6] (faces +s toward field)
   buildSideWing(24.0, 32.2, -7.6, -3.6, 1);
-  // South Wing: u in [24.0, 32.2], s in [+7.6, +11.4] (faces -s toward field)
+  // South Wing: u in [24.0, 32.2] local ([34.0, 42.2] global), s in [+7.6, +11.4] (faces -s toward field)
   buildSideWing(24.0, 32.2, 7.6, 11.4, -1);
 
   // 3. Dedicated School Gardens & Landscaping (Taman Sekolah: flower beds, tropical trees, stone paths, benches)
@@ -2791,65 +3169,65 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   };
 
   // Front fence flower beds flanking the entrance
-  addGardenBed(15.55, -19.2, 1.1, 9.8);
-  addGardenBed(15.55, 5.2, 1.1, 22.8);
+  addGardenBed(15.55 + SCHOOL_U_SHIFT, -19.2, 1.1, 9.8);
+  addGardenBed(15.55 + SCHOOL_U_SHIFT, 5.2, 1.1, 22.8);
   for (let fs = -23.0; fs <= -15.0; fs += 2.0) {
-    addFlowerShrub(15.55, fs, Math.abs(Math.round(fs)), 0.9);
+    addFlowerShrub(15.55 + SCHOOL_U_SHIFT, fs, Math.abs(Math.round(fs)), 0.9);
   }
   for (let fs = -5.4; fs <= 16.0; fs += 2.2) {
-    addFlowerShrub(15.55, fs, Math.abs(Math.round(fs * 2)), 0.95);
+    addFlowerShrub(15.55 + SCHOOL_U_SHIFT, fs, Math.abs(Math.round(fs * 2)), 0.95);
   }
 
   // Taman Sekolah North Plaza (behind Pos Satpam, with stone garden walk, trees, flowers, benches)
-  addGardenBed(20.6, -15.8, 3.6, 5.4);
+  addGardenBed(20.6 + SCHOOL_U_SHIFT, -15.8, 3.6, 5.4);
   const tamanPath = new THREE.Mesh(track(new THREE.BoxGeometry(2.2, 0.1, 5.4)), walkwayStoneMat);
-  tamanPath.position.set(17.7, 0.08, -15.8);
+  tamanPath.position.set(17.7 + SCHOOL_U_SHIFT, 0.08, -15.8);
   jalanGroup.add(tamanPath);
-  addGardenTree(20.8, -17.2, 1.05);
-  addGardenTree(21.2, -14.2, 0.92);
-  addGardenTree(17.2, -20.5, 0.88);
+  addGardenTree(20.8 + SCHOOL_U_SHIFT, -17.2, 1.05);
+  addGardenTree(21.2 + SCHOOL_U_SHIFT, -14.2, 0.92);
+  addGardenTree(17.2 + SCHOOL_U_SHIFT, -20.5, 0.88);
   for (let i = 0; i < 6; i++) {
-    addFlowerShrub(19.5 + (i % 2) * 1.6, -17.5 + i * 0.8, i, 1.05);
+    addFlowerShrub(19.5 + SCHOOL_U_SHIFT + (i % 2) * 1.6, -17.5 + i * 0.8, i, 1.05);
   }
-  addParkBench(18.5, -16.8, 0);
-  addParkBench(18.5, -14.6, 0);
+  addParkBench(18.5 + SCHOOL_U_SHIFT, -16.8, 0);
+  addParkBench(18.5 + SCHOOL_U_SHIFT, -14.6, 0);
 
-  // Relocated North Courtyard Garden Bed & Bench cleanly away from s = -2.7 and u = 21.4/30.1 guiding blocks!
-  addGardenBed(27.5, -10.2, 6.2, 1.2);
+  // Relocated North Courtyard Garden Bed & Bench cleanly away from s = -2.7 and u = 31.4/40.1 guiding blocks!
+  addGardenBed(27.5 + SCHOOL_U_SHIFT, -10.2, 6.2, 1.2);
   for (let i = 0; i < 4; i++) {
-    addFlowerShrub(25.2 + i * 1.5, -10.2, i, 0.85);
+    addFlowerShrub(25.2 + SCHOOL_U_SHIFT + i * 1.5, -10.2, i, 0.85);
   }
-  addParkBench(18.5, -12.6, 0);
+  addParkBench(18.5 + SCHOOL_U_SHIFT, -12.6, 0);
 
   // South Courtyard Garden Strip & Bench along South side of the Sports Field (0 tactile overlap)
-  addGardenBed(24.5, 6.95, 6.8, 0.85);
+  addGardenBed(24.5 + SCHOOL_U_SHIFT, 6.95, 6.8, 0.85);
   for (let i = 0; i < 4; i++) {
-    addFlowerShrub(21.8 + i * 1.8, 6.95, i + 2, 0.8);
+    addFlowerShrub(21.8 + SCHOOL_U_SHIFT + i * 1.8, 6.95, i + 2, 0.8);
   }
-  addParkBench(19.3, 7.25, -Math.PI / 2);
+  addParkBench(19.3 + SCHOOL_U_SHIFT, 7.25, -Math.PI / 2);
 
-  // South-East Campus Garden Corner (s in [12.8, 17.5], u in [17.0, 23.0] — cleanly inside u_max ~ 26)
-  addGardenBed(19.4, 14.8, 4.4, 4.2);
-  addGardenTree(18.2, 15.8, 1.0);
-  addGardenTree(21.0, 14.2, 0.9);
-  addGardenTree(15.8, 18.2, 0.85);
+  // South-East Campus Garden Corner (s in [12.8, 17.5], u in [27.0, 33.0] — cleanly inside compound)
+  addGardenBed(19.4 + SCHOOL_U_SHIFT, 14.8, 4.4, 4.2);
+  addGardenTree(18.2 + SCHOOL_U_SHIFT, 15.8, 1.0);
+  addGardenTree(21.0 + SCHOOL_U_SHIFT, 14.2, 0.9);
+  addGardenTree(15.8 + SCHOOL_U_SHIFT, 18.2, 0.85);
   for (let i = 0; i < 5; i++) {
-    addFlowerShrub(18.0 + (i % 3) * 1.2, 13.6 + Math.floor(i / 3) * 2.2, i + 1, 1.0);
+    addFlowerShrub(18.0 + SCHOOL_U_SHIFT + (i % 3) * 1.2, 13.6 + Math.floor(i / 3) * 2.2, i + 1, 1.0);
   }
-  addParkBench(16.9, 13.8, 0);
+  addParkBench(16.9 + SCHOOL_U_SHIFT, 13.8, 0);
 
-  // 10. Jalan Citra Bakti (II) along upper-right perimeter of Sekolah X merging directly into Jalan Pendidikan (I)
-  // Origin sits at T-junction on Jalan Pendidikan (s = 72.0, u = 0). Runs continuously north to lz = -360.
+  // 10. Jalan Citra Bakti (II) along upper-right perimeter of Sekolah X merging directly into widened NE flat bus-lane road
+  // Origin sits at T-junction on Jalan Pendidikan NE curb (s = 60.0, u = 17.6 => x = 54.87, z = 29.98). Runs north to lz = -480.
   const citraGroup = new THREE.Group();
   citraGroup.position.set(CITRA_GROUP_X, 0, CITRA_GROUP_Z);
   citraGroup.rotation.y = CITRA_GROUP_ROT_Y;
   worldGroup.add(citraGroup);
 
   const lzAtPendidikanU = (lx: number, uTarget: number) =>
-    (lx * (cosCitra + sinCitra) - uTarget * Math.SQRT2) / (cosCitra - sinCitra);
+    (lx * (cosCitra + sinCitra) + (WIDEN_NE_INNER_U - uTarget) * Math.SQRT2) / (cosCitra - sinCitra);
 
-  const citraRoadZMaxL = lzAtPendidikanU(-7.0, 0);
-  const citraRoadZMaxR = lzAtPendidikanU(7.0, 0);
+  const citraRoadZMaxL = lzAtPendidikanU(-7.0, WIDEN_NE_INNER_U);
+  const citraRoadZMaxR = lzAtPendidikanU(7.0, WIDEN_NE_INNER_U);
   const citraRoad = new THREE.Mesh(
     createMiteredTopGeo(-7.0, 7.0, CITRA_Z_MIN, CITRA_Z_MIN, citraRoadZMaxL, citraRoadZMaxR, 0.022, 14.0, 14.0),
     asphaltMat
@@ -2857,9 +3235,10 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   citraRoad.receiveShadow = true;
   citraGroup.add(citraRoad);
 
+  const citraZebraZ = -27.5;
   const citraDashZ: number[] = [];
-  for (let cz = CITRA_Z_MIN + 8; cz <= -14; cz += 7.0) {
-    if (Math.abs(cz - -30.0) < 5.0) continue; // Skip Citra Bakti zebra crossing
+  for (let cz = CITRA_Z_MIN + 8; cz <= -8; cz += 7.0) {
+    if (Math.abs(cz - citraZebraZ) < 5.0) continue; // Skip Citra Bakti zebra crossing
     citraDashZ.push(cz);
   }
   const citraDashInst = new THREE.InstancedMesh(dashGeo, whitePaintMat, citraDashZ.length);
@@ -2874,19 +3253,19 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
 
   // Side-road cuts along Jalan Citra Bakti (opening sidewalks/curbs/bollards cleanly at every side street)
   const citraSideRoadCuts: Record<'w' | 'e', Array<[number, number]>> = {
-    w: [[-111.5, -103.3]], // sec_north_wedge
+    w: [[-91.0, -81.0]], // sec_north_wedge (z = -56, CITRA_GROUP_Z = 29.98 => lz = -85.98)
     e: [
-      [-67.2, -58.8],   // sec_ne_ew_1
-      [-117.2, -108.8], // sec_ne_ew_2
-      [-177.2, -168.8], // sec_ne_ew_3
+      [-47.0, -37.0],   // sec_ne_ew_1 (z = -12)
+      [-97.0, -87.0],   // sec_ne_ew_2 (z = -62)
+      [-157.0, -147.0], // sec_ne_ew_3 (z = -122)
     ],
   };
 
   for (const cSide of [-1, 1] as const) {
     const cxMin = cSide === 1 ? 7.0 : -12.0;
     const cxMax = cSide === 1 ? 12.0 : -7.0;
-    const cZMaxA = lzAtPendidikanU(cxMin, 14.5);
-    const cZMaxB = lzAtPendidikanU(cxMax, 14.5);
+    const cZMaxA = lzAtPendidikanU(cxMin, WIDEN_NE_OUTER_U);
+    const cZMaxB = lzAtPendidikanU(cxMax, WIDEN_NE_OUTER_U);
     const cuts = citraSideRoadCuts[cSide === 1 ? 'e' : 'w'];
 
     // Split sidewalk slab & paving cleanly around intersecting side roads
@@ -2913,7 +3292,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     });
 
     // Steel drainage grating along Citra Bakti curbs (cut cleanly at side roads)
-    const cCurbJoinZ = lzAtPendidikanU(cSide * 7.35, 14.5);
+    const cCurbJoinZ = lzAtPendidikanU(cSide * 7.35, WIDEN_NE_OUTER_U);
     for (const [g0, g1] of splitIntervalByCuts(CITRA_Z_MIN, cCurbJoinZ, cuts)) {
       const gLen = g1 - g0;
       if (gLen < 0.8) continue;
@@ -2923,9 +3302,9 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
       citraGroup.add(cGrate);
     }
 
-    // Yellow tactile guiding block extending all the way to Jalan Pendidikan NE guide line (u = 9.15)!
+    // Yellow tactile guiding block extending all the way to widened Jalan Pendidikan NE guide line (u = 19.15)!
     const cGuideX = cSide * 9.2;
-    const cGuideEndZ = lzAtPendidikanU(cGuideX, TACTILE_GUIDE_U);
+    const cGuideEndZ = lzAtPendidikanU(cGuideX, NE_TACTILE_WIDE_U);
     const guidePieces = splitIntervalByCuts(CITRA_Z_MIN, cGuideEndZ, cuts);
     guidePieces.forEach(([g0, g1], idx) => {
       const gLen = g1 - g0;
@@ -2937,10 +3316,10 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
       addWarningPadTo(citraGroup, cGuideX, g1, 0.192);
     });
 
-    // Dense hydraulic bollards along Sekolah X eastern perimeter & Citra Bakti (skipping side-road cuts & zebra crossing -30)
-    const cBollMaxZ = lzAtPendidikanU(cSide * 7.85, 14.5) - 0.8;
-    for (let bz = -88; bz <= cBollMaxZ; bz += 1.45) {
-      if (Math.abs(bz - -30.0) < 3.4) continue;
+    // Dense hydraulic bollards along Sekolah X eastern perimeter & Citra Bakti (skipping side-road cuts & zebra crossing)
+    const cBollMaxZ = lzAtPendidikanU(cSide * 7.85, WIDEN_NE_OUTER_U) - 0.8;
+    for (let bz = -80; bz <= cBollMaxZ; bz += 1.45) {
+      if (Math.abs(bz - citraZebraZ) < 3.4) continue;
       if (cuts.some(([c0, c1]) => bz >= c0 - 0.4 && bz <= c1 + 0.4)) continue;
       const col = new THREE.Mesh(collarGeo, darkBaseMat);
       col.position.set(cSide * 7.85, 0.19, bz);
@@ -2951,25 +3330,22 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     }
 
     for (let sz = -78; sz <= cCurbJoinZ - 4; sz += 18) {
-      if (Math.abs(sz - -30.0) < 4.5) continue;
+      if (Math.abs(sz - citraZebraZ) < 4.5) continue;
       if (cuts.some(([c0, c1]) => sz + 2.5 >= c0 && sz - 2.5 <= c1)) continue;
-      const pv = new THREE.Mesh(track(new THREE.PlaneGeometry(1.7, 4.8)), solarMat);
-      pv.rotation.x = -Math.PI / 2;
-      pv.position.set(cSide * 10.6, 0.189, sz);
-      citraGroup.add(pv);
+      registerPiezoTile(citraGroup, 1.7, 4.8, cSide * 10.6, 0.189, sz);
       buildStreetLightPole(citraGroup, cSide * 11.4, 0.18, sz, -cSide);
     }
-    for (let sz = -290; sz <= -96; sz += 36) {
+    for (let sz = -460; sz <= -96; sz += 36) {
       if (cuts.some(([c0, c1]) => sz + 1.5 >= c0 && sz - 1.5 <= c1)) continue;
-      buildStreetLightPole(citraGroup, cSide * 11.4, 0.18, sz, -cSide);
+      buildStreetLightPole(citraGroup, cSide * 11.4, 0.18, sz, -cSide, 0, false);
     }
   }
   // Upgraded Zebra + Pelican Crossing across Jalan Citra Bakti near Jalan Pendidikan T-junction
-  extraPelicans.push(createRoadPelican(citraGroup, 'zebra_citra', -30.0, 7.0, 7.65, 9.2, false));
+  extraPelicans.push(createRoadPelican(citraGroup, 'zebra_citra', citraZebraZ, 7.0, 7.65, 9.2, false));
   buildRvmStation(citraGroup, 11.0, 0.18, -82, -Math.PI / 2);
-  buildRvmStation(citraGroup, 11.0, 0.18, -46, -Math.PI / 2);
+  buildRvmStation(citraGroup, 11.0, 0.18, -55, -Math.PI / 2);
   buildDecorativeCctv(citraGroup, 11.3, 0.18, -74, -Math.PI / 2);
-  buildDecorativeCctv(citraGroup, 11.3, 0.18, -38, -Math.PI / 2);
+  buildDecorativeCctv(citraGroup, 11.3, 0.18, -20, -Math.PI / 2);
   buildDecorativeCctv(citraGroup, -11.3, 0.18, -44, Math.PI / 2);
   buildSpeedSign(citraGroup, 10.6, 0.18, -50, Math.PI);
   buildSpeedSign(citraGroup, -10.6, 0.18, -40, 0);
@@ -2982,15 +3358,47 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
 
   const pembRoadLen = ROAD_VISUAL_HALF_LEN * 2 + 40;
   const pembHalfLen = pembRoadLen / 2;
-  const pembRoad = new THREE.Mesh(track(new THREE.PlaneGeometry(14.0, pembRoadLen)), asphaltMat);
-  pembRoad.rotation.x = -Math.PI / 2;
-  pembRoad.position.set(0, 0.018, 0);
-  pembRoad.receiveShadow = true;
-  pembangunanGroup.add(pembRoad);
+  const pembWestNorthCurbLx = JALAN_PEMBANGUNAN_Z - pembWestNorthCurbZ; // 4.28
+  const pembRoadWest = new THREE.Mesh(
+    createMiteredTopGeo(
+      -7.0,
+      pembWestNorthCurbLx,
+      -pembHalfLen,
+      -pembHalfLen,
+      JALAN_PEMBANGUNAN_Z - (-7.0) - SIDEWALK_INNER_U * Math.SQRT2,
+      JALAN_PEMBANGUNAN_Z - pembWestNorthCurbLx - SIDEWALK_INNER_U * Math.SQRT2,
+      0.018,
+      14.0,
+      32.0
+    ),
+    asphaltMat
+  );
+  pembRoadWest.receiveShadow = true;
+  pembangunanGroup.add(pembRoadWest);
 
+  const pembRoadEast = new THREE.Mesh(
+    createMiteredTopGeo(
+      -7.0,
+      7.0,
+      JALAN_PEMBANGUNAN_Z - (-7.0) + WIDEN_NE_INNER_U * Math.SQRT2,
+      JALAN_PEMBANGUNAN_Z - 7.0 + WIDEN_NE_INNER_U * Math.SQRT2,
+      pembHalfLen,
+      pembHalfLen,
+      0.018,
+      14.0,
+      32.0
+    ),
+    asphaltMat
+  );
+  pembRoadEast.receiveShadow = true;
+  pembangunanGroup.add(pembRoadEast);
+
+  const pembZebraWestX = 15.5;
+  const pembZebraEastX = 109.5;
   const pembDashX: number[] = [];
   for (let px = -ROAD_VISUAL_HALF_LEN; px <= ROAD_VISUAL_HALF_LEN; px += 7.0) {
-    if (px > 42 && px < 78) continue; // Skip Jalan Pendidikan intersection
+    if (px > 44 && px < 92) continue; // Skip widened Jalan Pendidikan intersection
+    if (Math.abs(px - pembZebraWestX) < 4.5 || Math.abs(px - pembZebraEastX) < 4.5) continue;
     pembDashX.push(px);
   }
   const pembDashInst = new THREE.InstancedMesh(dashGeo, whitePaintMat, pembDashX.length);
@@ -3004,38 +3412,46 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   pembangunanGroup.add(pembDashInst);
 
   // Upgraded Zebra Crossings across Jalan Pembangunan on BOTH sides of the widened intersection (full Pelican poles, LED studs, tactile leads)
-  extraPelicans.push(createRoadPelican(pembangunanGroup, 'zebra_pemb_w', 15.5, 7.0, 7.8, 9.3, false));
-  extraPelicans.push(createRoadPelican(pembangunanGroup, 'zebra_pemb_e', 93.5, 7.0, 7.8, 9.3, false));
+  extraPelicans.push(
+    createRoadPelican(pembangunanGroup, 'zebra_pemb_w', pembZebraWestX, 7.0, 7.8, 9.3, false, {
+      posHalfW: pembWestNorthCurbLx,
+      posPoleOffset: pembWestNorthCurbLx + 0.8,
+      posTactileOffset: pembWestNorthCurbLx + 2.3,
+    })
+  );
+  extraPelicans.push(createRoadPelican(pembangunanGroup, 'zebra_pemb_e', pembZebraEastX, 7.0, 7.8, 9.3, false));
 
   // Secondary road driveway cuts along Jalan Pembangunan north (pSide=+1) & south (pSide=-1) sidewalks
   const pembSideRoadCuts: Record<'n' | 's', Array<[number, number]>> = {
     n: [
-      [-23.5, -11.5], // sec_sw_diag crossing north sidewalk
-      [103.8, 112.2], // sec_ne_ns_1
-      [163.8, 172.2], // sec_ne_ns_2
+      [-25.5, -6.5], // sec_sw_diag crossing north sidewalk
+      [113.0, 123.0], // sec_ne_ns_1 (x = 118)
+      [173.0, 183.0], // sec_ne_ns_2 (x = 178)
     ],
     s: [
-      [-66.2, -57.8], // sec_south_ns_w
-      [-4.5, 7.5],    // sec_sw_diag crossing south sidewalk
-      [107.8, 116.2], // sec_south_ns_e
+      [-67.2, -56.8], // sec_south_ns_w (x = -62)
+      [-6.5, 9.5],    // sec_sw_diag crossing south sidewalk
+      [117.0, 127.0], // sec_south_ns_e (x = 122)
     ],
   };
 
   for (const pSide of [-1, 1] as const) {
-    const xMin = pSide === 1 ? 7.2 : -12.0;
-    const xMax = pSide === 1 ? 12.0 : -7.2;
+    const xMin = pSide === 1 ? 7.0 : -12.0;
+    const xMax = pSide === 1 ? 12.0 : -7.0;
+    const westXMin = pSide === 1 ? pembWestNorthCurbLx : xMin;
+    const westXMax = xMax;
     const cuts = pembSideRoadCuts[pSide === 1 ? 'n' : 's'];
 
-    // Mitered boundaries where Jalan Pembangunan sidewalks meet Jalan Pendidikan outer sidewalks (u=-24.5 SW, u=+14.5 NE)
-    const wZMaxA = JALAN_PEMBANGUNAN_Z - xMin + WIDEN_SW_OUTER_U * Math.SQRT2;
-    const wZMaxB = JALAN_PEMBANGUNAN_Z - xMax + WIDEN_SW_OUTER_U * Math.SQRT2;
-    const eZMinA = JALAN_PEMBANGUNAN_Z - xMin + 14.5 * Math.SQRT2;
-    const eZMinB = JALAN_PEMBANGUNAN_Z - xMax + 14.5 * Math.SQRT2;
+    // Mitered boundaries where Jalan Pembangunan sidewalks meet Jalan Pendidikan outer sidewalks (u=-14.5 SW, u=+24.5 NE)
+    const wZMaxA = JALAN_PEMBANGUNAN_Z - westXMin - SIDEWALK_OUTER_U * Math.SQRT2;
+    const wZMaxB = JALAN_PEMBANGUNAN_Z - westXMax - SIDEWALK_OUTER_U * Math.SQRT2;
+    const eZMinA = JALAN_PEMBANGUNAN_Z - xMin + WIDEN_NE_OUTER_U * Math.SQRT2;
+    const eZMinB = JALAN_PEMBANGUNAN_Z - xMax + WIDEN_NE_OUTER_U * Math.SQRT2;
 
-    type PembSeg = { zMinA: number; zMinB: number; zMaxA: number; zMaxB: number };
+    type PembSeg = { zMinA: number; zMinB: number; zMaxA: number; zMaxB: number; sMinX: number; sMaxX: number };
     const baseRegions: PembSeg[] = [
-      { zMinA: -pembHalfLen, zMinB: -pembHalfLen, zMaxA: wZMaxA, zMaxB: wZMaxB },
-      { zMinA: eZMinA, zMinB: eZMinB, zMaxA: pembHalfLen, zMaxB: pembHalfLen },
+      { zMinA: -pembHalfLen, zMinB: -pembHalfLen, zMaxA: wZMaxA, zMaxB: wZMaxB, sMinX: westXMin, sMaxX: westXMax },
+      { zMinA: eZMinA, zMinB: eZMinB, zMaxA: pembHalfLen, zMaxB: pembHalfLen, sMinX: xMin, sMaxX: xMax },
     ];
 
     const pembSwSegs: PembSeg[] = [];
@@ -3050,27 +3466,41 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
         let curMinB = reg.zMinB;
         for (const [c0, c1] of activeCuts) {
           if (c0 > Math.max(curMinA, curMinB) + 0.5) {
-            pembSwSegs.push({ zMinA: curMinA, zMinB: curMinB, zMaxA: c0, zMaxB: c0 });
+            pembSwSegs.push({
+              zMinA: curMinA,
+              zMinB: curMinB,
+              zMaxA: c0,
+              zMaxB: c0,
+              sMinX: reg.sMinX,
+              sMaxX: reg.sMaxX,
+            });
           }
           curMinA = c1;
           curMinB = c1;
         }
         if (Math.min(reg.zMaxA, reg.zMaxB) > Math.max(curMinA, curMinB) + 0.5) {
-          pembSwSegs.push({ zMinA: curMinA, zMinB: curMinB, zMaxA: reg.zMaxA, zMaxB: reg.zMaxB });
+          pembSwSegs.push({
+            zMinA: curMinA,
+            zMinB: curMinB,
+            zMaxA: reg.zMaxA,
+            zMaxB: reg.zMaxB,
+            sMinX: reg.sMinX,
+            sMaxX: reg.sMaxX,
+          });
         }
       }
     }
 
     for (const seg of pembSwSegs) {
       const pSlab = new THREE.Mesh(
-        createMiteredSlabGeo(xMin, xMax, seg.zMinA, seg.zMinB, seg.zMaxA, seg.zMaxB, 0, 0.18),
+        createMiteredSlabGeo(seg.sMinX, seg.sMaxX, seg.zMinA, seg.zMinB, seg.zMaxA, seg.zMaxB, 0, 0.18),
         concreteSideMat
       );
       pSlab.receiveShadow = true;
       pembangunanGroup.add(pSlab);
 
       const pPave = new THREE.Mesh(
-        createMiteredTopGeo(xMin, xMax, seg.zMinA, seg.zMinB, seg.zMaxA, seg.zMaxB, 0.184, 1.72, 2.2),
+        createMiteredTopGeo(seg.sMinX, seg.sMaxX, seg.zMinA, seg.zMinB, seg.zMaxA, seg.zMaxB, 0.184, 1.72, 2.2),
         concreteMat
       );
       pPave.receiveShadow = true;
@@ -3078,103 +3508,106 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     }
 
     // Curb grating trimmed to exact curb intersection & side-road openings
-    const curbX = pSide * 7.55;
-    const curbWEnd = JALAN_PEMBANGUNAN_Z - curbX + WIDEN_SW_OUTER_U * Math.SQRT2;
-    const curbEStart = JALAN_PEMBANGUNAN_Z - curbX + 14.5 * Math.SQRT2;
-    for (const [r0, r1] of [
-      [-pembHalfLen, curbWEnd],
-      [curbEStart, pembHalfLen],
+    const curbXWest = pSide === 1 ? pembWestNorthCurbLx + 0.55 : -7.55;
+    const curbXEast = pSide * 7.55;
+    const curbWEnd = JALAN_PEMBANGUNAN_Z - curbXWest - (SIDEWALK_INNER_U + 0.35) * Math.SQRT2;
+    const curbEStart = JALAN_PEMBANGUNAN_Z - curbXEast + WIDEN_NE_OUTER_U * Math.SQRT2;
+    for (const [r0, r1, cX] of [
+      [-pembHalfLen, curbWEnd, curbXWest],
+      [curbEStart, pembHalfLen, curbXEast],
     ] as const) {
       for (const [g0, g1] of splitIntervalByCuts(r0, r1, cuts)) {
         const gLen = g1 - g0;
         if (gLen <= 0.8) continue;
         const pGrate = new THREE.Mesh(track(new THREE.PlaneGeometry(0.58, gLen)), gratingMat);
         pGrate.rotation.x = -Math.PI / 2;
-        pGrate.position.set(curbX, 0.188, (g0 + g1) / 2);
+        pGrate.position.set(cX, 0.188, (g0 + g1) / 2);
         pembangunanGroup.add(pGrate);
       }
     }
 
-    // Yellow tactile guiding block extending exact corner-to-corner into Jalan Pendidikan's SW (-19.15) & NE (+9.15) guide strips!
-    const pGuideX = pSide * 9.3;
-    const guideWEnd = JALAN_PEMBANGUNAN_Z - pGuideX - 19.15 * Math.SQRT2;
-    const guideEStart = JALAN_PEMBANGUNAN_Z - pGuideX + TACTILE_GUIDE_U * Math.SQRT2;
-    for (const [r0, r1, pStart, pEnd] of [
-      [-pembHalfLen, guideWEnd, false, true],
-      [guideEStart, pembHalfLen, true, false],
+    // Yellow tactile guiding block extending exact corner-to-corner into Jalan Pendidikan's SW (-9.15) & widened NE (+19.15) guide strips!
+    const pGuideXWest = pSide === 1 ? pembWestNorthCurbLx + 2.3 : -9.3;
+    const pGuideXEast = pSide * 9.3;
+    const guideWEnd = JALAN_PEMBANGUNAN_Z - pGuideXWest - TACTILE_GUIDE_U * Math.SQRT2;
+    const guideEStart = JALAN_PEMBANGUNAN_Z - pGuideXEast + NE_TACTILE_WIDE_U * Math.SQRT2;
+    for (const [r0, r1, pStart, pEnd, gX] of [
+      [-pembHalfLen, guideWEnd, false, true, pGuideXWest],
+      [guideEStart, pembHalfLen, true, false, pGuideXEast],
     ] as const) {
       const pieces = splitIntervalByCuts(r0, r1, cuts);
       pieces.forEach(([z0, z1], idx) => {
         const gLen = z1 - z0;
         if (gLen <= 0.6) return;
         const pGuide = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, gLen)), tactileGuideMat);
-        pGuide.position.set(pGuideX, 0.19, (z0 + z1) / 2);
+        pGuide.position.set(gX, 0.19, (z0 + z1) / 2);
         pembangunanGroup.add(pGuide);
-        if (idx > 0 || pStart) addWarningPadTo(pembangunanGroup, pGuideX, z0, 0.192);
-        if (idx < pieces.length - 1 || pEnd) addWarningPadTo(pembangunanGroup, pGuideX, z1, 0.192);
+        if (idx > 0 || pStart) addWarningPadTo(pembangunanGroup, gX, z0, 0.192);
+        if (idx < pieces.length - 1 || pEnd) addWarningPadTo(pembangunanGroup, gX, z1, 0.192);
       });
     }
 
     // Dense hydraulic bollards along Jalan Pembangunan active corridor (skipping intersection, zebras & cuts)
-    for (const [r0, r1] of [
-      [-40, curbWEnd - 0.8],
-      [curbEStart + 0.8, 138],
+    const bollardXWest = pSide === 1 ? pembWestNorthCurbLx + 1.15 : -8.15;
+    const bollardXEast = pSide * 8.15;
+    for (const [r0, r1, bX] of [
+      [-40, curbWEnd - 1.2, bollardXWest],
+      [curbEStart + 0.8, 146, bollardXEast],
     ] as const) {
       for (const [b0, b1] of splitIntervalByCuts(r0, r1, cuts)) {
         for (let bz = b0; bz <= b1; bz += 1.45) {
-          if (Math.abs(bz - 15.5) < 3.4 || Math.abs(bz - 93.5) < 3.4) continue;
+          if (Math.abs(bz - pembZebraWestX) < 3.4 || Math.abs(bz - pembZebraEastX) < 3.4) continue;
           const col = new THREE.Mesh(collarGeo, darkBaseMat);
-          col.position.set(pSide * 8.15, 0.19, bz);
+          col.position.set(bX, 0.19, bz);
           pembangunanGroup.add(col);
           const bCyl = new THREE.Mesh(bollardCylGeo, stainlessMat);
-          bCyl.position.set(pSide * 8.15, 0.56, bz);
+          bCyl.position.set(bX, 0.56, bz);
           pembangunanGroup.add(bCyl);
         }
       }
     }
 
     // Solar PV clusters & streetlights along Jalan Pembangunan
-    for (const [r0, r1] of [
-      [-64, curbWEnd - 4],
-      [curbEStart + 4, 146],
+    const solarXWest = pSide === 1 ? pembWestNorthCurbLx + 4.4 : -10.6;
+    const solarXEast = pSide * 10.6;
+    for (const [r0, r1, sX] of [
+      [-64, curbWEnd - 4, solarXWest],
+      [curbEStart + 4, 150, solarXEast],
     ] as const) {
       for (let sz = r0; sz <= r1; sz += 18) {
-        if (Math.abs(sz - 15.5) < 4.8 || Math.abs(sz - 93.5) < 4.8) continue;
+        if (Math.abs(sz - pembZebraWestX) < 4.8 || Math.abs(sz - pembZebraEastX) < 4.8) continue;
         if (cuts.some(([c0, c1]) => sz + 2.5 >= c0 && sz - 2.5 <= c1)) continue;
-        const pv = new THREE.Mesh(track(new THREE.PlaneGeometry(1.85, 5.0)), solarMat);
-        pv.rotation.x = -Math.PI / 2;
-        pv.position.set(pSide * 10.6, 0.189, sz);
-        pembangunanGroup.add(pv);
+        registerPiezoTile(pembangunanGroup, 1.85, 5.0, sX, 0.189, sz);
         buildStreetLightPole(pembangunanGroup, pSide * 11.4, 0.18, sz, -pSide);
       }
     }
 
-    // Extended streetlights out to edges (-280..+280)
-    for (let sz = -280; sz <= 280; sz += 38) {
-      if (sz >= -68 && sz <= 152) continue;
+    // Extended streetlights out to horizon edges (-460..+460)
+    for (let sz = -460; sz <= 460; sz += 38) {
+      if (sz >= -68 && sz <= 156) continue;
       if (cuts.some(([c0, c1]) => sz + 1.5 >= c0 && sz - 1.5 <= c1)) continue;
-      buildStreetLightPole(pembangunanGroup, pSide * 11.4, 0.18, sz, -pSide);
+      buildStreetLightPole(pembangunanGroup, pSide * 11.4, 0.18, sz, -pSide, 0, false);
     }
   }
   buildRvmStation(pembangunanGroup, 10.8, 0.18, -32, -Math.PI / 2);
-  buildRvmStation(pembangunanGroup, -10.8, 0.18, 122, Math.PI / 2);
+  buildRvmStation(pembangunanGroup, -10.8, 0.18, 134, Math.PI / 2);
   buildDecorativeCctv(pembangunanGroup, 11.3, 0.18, -42, -Math.PI / 2);
   buildDecorativeCctv(pembangunanGroup, -11.3, 0.18, -28, Math.PI / 2);
-  buildDecorativeCctv(pembangunanGroup, 11.3, 0.18, 124, -Math.PI / 2);
+  buildDecorativeCctv(pembangunanGroup, 11.3, 0.18, 130, -Math.PI / 2);
   buildSpeedSign(pembangunanGroup, 10.6, 0.18, 14, Math.PI);
-  buildSpeedSign(pembangunanGroup, -10.6, 0.18, 100, 0);
+  buildSpeedSign(pembangunanGroup, -10.6, 0.18, 132, 0);
 
-  // Extended corridor streetlights along Jalan Pendidikan beyond [-56, 112]
-  for (let s = -280; s <= 280; s += 36) {
-    if (s >= -64 && s <= 120) continue;
+  // Extended corridor streetlights along Jalan Pendidikan beyond [-56, 140] out to horizon
+  for (let s = -460; s <= 460; s += 36) {
+    if (s >= -64 && s <= 146) continue;
     for (const side of [-1, 1] as const) {
       if (pendSideRoadCuts[side === 1 ? 'ne' : 'sw'].some(([c0, c1]) => s > c0 - 1.5 && s < c1 + 1.5)) continue;
-      buildStreetLightPole(jalanGroup, side * 14.0, 0.18, s, -side);
+      buildStreetLightPole(jalanGroup, side === 1 ? 24.0 : -14.0, 0.18, s, -side, 0, false);
     }
   }
 
-  // 12. Elevated Overpass: Jalan Layang on the widened SW outer half (u = -13.0, width = 7.4m),
-  // leaving the full 15.2m ground road (u in [-7.6, +7.6]) flat & unobstructed alongside the ramp!
+  // 12. Elevated Overpass: Jalan Layang on the Left Half of widened NE corridor (LAYANG_U = 5.5, width = 7.4m),
+  // directly beside the green grass median, leaving the Right Half (u in [10.0, 17.6]) flat for Halte Sekolah X & turning lanes!
   const overpassGrp = new THREE.Group();
   overpassGrp.position.set(LAYANG_U, 0, 0);
   jalanGroup.add(overpassGrp);
@@ -3182,9 +3615,36 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   const deckMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.72 }));
   const parapetMat = track(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.6 }));
 
-  const deckLen = LAYANG_S_DECK_S - LAYANG_S_DECK_N; // 38m flat elevated span over Jalan Pembangunan
+  const hazardCanvas = document.createElement('canvas');
+  hazardCanvas.width = 128;
+  hazardCanvas.height = 128;
+  const hCtx = hazardCanvas.getContext('2d')!;
+  hCtx.fillStyle = '#facc15';
+  hCtx.fillRect(0, 0, 128, 128);
+  hCtx.fillStyle = '#0f172a';
+  for (let i = -128; i < 256; i += 32) {
+    hCtx.beginPath();
+    hCtx.moveTo(i, 0);
+    hCtx.lineTo(i + 16, 0);
+    hCtx.lineTo(i - 48, 128);
+    hCtx.lineTo(i - 64, 128);
+    hCtx.closePath();
+    hCtx.fill();
+  }
+  const hazardTex = track(new THREE.CanvasTexture(hazardCanvas));
+  hazardTex.colorSpace = THREE.SRGBColorSpace;
+  hazardTex.anisotropy = Math.min(4, maxAniso);
+  const hazardEndMat = track(new THREE.MeshStandardMaterial({ map: hazardTex, roughness: 0.45 }));
+
+  const deckLen = LAYANG_S_DECK_S - LAYANG_S_DECK_N; // Flat elevated span from NW edge (-480) to SE deck end (108)
   const deckCenterS = (LAYANG_S_DECK_N + LAYANG_S_DECK_S) / 2;
-  const deckWidth = 7.4; // x in [-16.7, -9.3] in jalanGroup (cleanly inside widened SW flyover half)
+  const deckWidth = 7.4; // u in [0.8, 8.2] directly beside green median
+
+  const bridgeAsphaltTex = track(asphaltTex.clone());
+  bridgeAsphaltTex.repeat.set(1.5, Math.max(4, Math.round(deckLen / 16)));
+  bridgeAsphaltTex.needsUpdate = true;
+  const bridgeAsphaltMat = track(asphaltMat.clone());
+  bridgeAsphaltMat.map = bridgeAsphaltTex;
 
   const bridgeSpan = new THREE.Mesh(track(new THREE.BoxGeometry(deckWidth, 0.86, deckLen)), deckMat);
   bridgeSpan.position.set(0, LAYANG_DECK_Y - 0.45, deckCenterS);
@@ -3192,44 +3652,59 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   bridgeSpan.receiveShadow = true;
   overpassGrp.add(bridgeSpan);
 
-  const bridgeAsphalt = new THREE.Mesh(track(new THREE.PlaneGeometry(deckWidth - 0.7, deckLen)), asphaltMat);
+  const bridgeAsphalt = new THREE.Mesh(
+    track(new THREE.PlaneGeometry(deckWidth - 0.7, deckLen)),
+    bridgeAsphaltMat
+  );
   bridgeAsphalt.rotation.x = -Math.PI / 2;
   bridgeAsphalt.position.set(0, LAYANG_DECK_Y, deckCenterS);
   overpassGrp.add(bridgeAsphalt);
 
-  const deckDashCount = Math.floor(deckLen / 6.5);
-  const deckDashInst = new THREE.InstancedMesh(dashGeo, whitePaintMat, deckDashCount);
-  for (let i = 0; i < deckDashCount; i++) {
-    _dashDummy.position.set(0, LAYANG_DECK_Y + 0.02, LAYANG_S_DECK_N + 3.2 + i * 6.5);
-    _dashDummy.rotation.set(-Math.PI / 2, 0, 0);
-    _dashDummy.scale.setScalar(1);
-    _dashDummy.updateMatrix();
-    deckDashInst.setMatrixAt(i, _dashDummy.matrix);
+  // Double yellow center lines along elevated bridge deck
+  for (const dx of [-0.14, 0.14]) {
+    const dLine = new THREE.Mesh(track(new THREE.PlaneGeometry(0.11, deckLen)), dividerMat);
+    dLine.rotation.x = -Math.PI / 2;
+    dLine.position.set(dx, LAYANG_DECK_Y + 0.02, deckCenterS);
+    overpassGrp.add(dLine);
   }
-  overpassGrp.add(deckDashInst);
+  // White directional lane arrows repeated along the extended bridge deck (toward -s)
+  for (let arrowS = LAYANG_S_DECK_S - 12; arrowS >= LAYANG_S_DECK_N + 12; arrowS -= 32) {
+    addRoadArrow(-1.7, arrowS, 0, overpassGrp, LAYANG_DECK_Y + 0.022);
+    addRoadArrow(1.7, arrowS, 0, overpassGrp, LAYANG_DECK_Y + 0.022);
+  }
 
   for (const sideX of [-deckWidth / 2 + 0.18, deckWidth / 2 - 0.18]) {
     const parapet = new THREE.Mesh(track(new THREE.BoxGeometry(0.36, 0.92, deckLen)), parapetMat);
     parapet.position.set(sideX, LAYANG_DECK_Y + 0.42, deckCenterS);
     overpassGrp.add(parapet);
   }
+  // Sleek bridge street light poles along the left parapet
+  for (let ls = LAYANG_S_DECK_S - 4; ls >= LAYANG_S_DECK_N + 6; ls -= 16) {
+    buildStreetLightPole(overpassGrp, -deckWidth / 2 + 0.18, LAYANG_DECK_Y + 0.4, ls, 1, 0, false);
+  }
 
-  // Sleek hammerhead piers centered under flyover at s=54 (z=47.4 < 48) and s=92 (z=74.2 > 72), strictly clear of Jalan Pembangunan
-  for (const ps of [LAYANG_S_DECK_N, LAYANG_S_DECK_S]) {
-    const pier = new THREE.Mesh(track(new THREE.CylinderGeometry(0.7, 0.85, 5.9, 14)), deckMat);
+  // Sleek hammerhead piers centered under flyover, strictly clear of Jalan Pembangunan (z in [53, 67]),
+  // Zebra 2 (s = 68.5), and Zebra 1 (s = -4.5, stop line s = 0)
+  const pierPositions: number[] = [LAYANG_S_DECK_S, 62.0, 28.0];
+  for (let ps = -16.0; ps >= LAYANG_S_DECK_N + 14; ps -= 34) {
+    pierPositions.push(ps);
+  }
+  const pierGeo = track(new THREE.CylinderGeometry(0.7, 0.85, 5.9, 14));
+  const crossCapGeo = track(new THREE.BoxGeometry(deckWidth - 0.3, 0.78, 1.25));
+  for (const ps of pierPositions) {
+    const pier = new THREE.Mesh(pierGeo, deckMat);
     pier.position.set(0, 2.95, ps);
     pier.castShadow = true;
     overpassGrp.add(pier);
 
-    const crossCap = new THREE.Mesh(track(new THREE.BoxGeometry(deckWidth - 0.3, 0.78, 1.25)), deckMat);
+    const crossCap = new THREE.Mesh(crossCapGeo, deckMat);
     crossCap.position.set(0, 5.5, ps);
     crossCap.castShadow = true;
     overpassGrp.add(crossCap);
   }
 
-  // Smooth sloping North (s=37..54) & South (s=92..112) ramps cleanly inside widened SW outer half
+  // Smooth sloping South ramp (s=108..128) only — NW end stays flat and elevated to the map edge
   const rampSpecs: Array<{ sLow: number; sHigh: number; dir: 1 | -1 }> = [
-    { sLow: LAYANG_S_RAMP_N0, sHigh: LAYANG_S_DECK_N, dir: 1 },
     { sLow: LAYANG_S_DECK_S, sHigh: LAYANG_S_RAMP_S1, dir: -1 },
   ];
   const rampSlabHalf = 0.24;
@@ -3258,10 +3733,35 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     rampRoadTop.position.y = rampSlabHalf + 0.01;
     rampSub.add(rampRoadTop);
 
+    // Continuous double yellow center lines on ramp
+    for (const dx of [-0.14, 0.14]) {
+      const rYellow = new THREE.Mesh(track(new THREE.PlaneGeometry(0.11, rHyp)), dividerMat);
+      rYellow.rotation.x = -Math.PI / 2;
+      rYellow.position.set(dx, rampSlabHalf + 0.018, 0);
+      rampSub.add(rYellow);
+    }
+
+    // White directional road arrows on both lanes near ramp approach & mid-ramp
+    for (const az of [-rHyp * 0.34, 0, rHyp * 0.34]) {
+      addRoadArrow(-1.7, az, 0, rampSub, rampSlabHalf + 0.02);
+      addRoadArrow(1.7, az, 0, rampSub, rampSlabHalf + 0.02);
+    }
+
+    const lowEndZ = -rs.dir * (rHyp / 2 - 0.42);
     for (const sx of [-deckWidth / 2 + 0.18, deckWidth / 2 - 0.18]) {
       const rParapet = new THREE.Mesh(track(new THREE.BoxGeometry(0.34, 0.82, rHyp)), parapetMat);
       rParapet.position.set(sx, rampSlabHalf + 0.38, 0);
       rampSub.add(rParapet);
+
+      // Black-and-yellow striped hazard end pillar at South ramp mouth (s = 128.0)
+      const hazardCap = new THREE.Mesh(track(new THREE.BoxGeometry(0.42, 0.88, 0.84)), hazardEndMat);
+      hazardCap.position.set(sx, rampSlabHalf + 0.41, lowEndZ);
+      rampSub.add(hazardCap);
+    }
+
+    // Streetlight poles rising along ramp left parapet
+    for (let lz = -rHyp / 2 + 9; lz <= rHyp / 2 - 6; lz += 14) {
+      buildStreetLightPole(rampSub, -deckWidth / 2 + 0.18, rampSlabHalf + 0.38, lz, 1, 0, false);
     }
     overpassGrp.add(rampSub);
   }
@@ -3297,9 +3797,9 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
 
   // 13. Shade Trees (InstancedMesh across full urban district, strictly outside roads & sidewalks)
   const treePositions: Array<{ x: number; z: number; s: number }> = [];
-  for (let s = -220; s <= 220; s += 14) {
+  for (let s = -320; s <= 320; s += 14) {
     if (s < -28 || s > 39) {
-      const p1 = suToWorld(s, 16.5);
+      const p1 = suToWorld(s, 26.5);
       if (isPointClearOfAllRoads(p1.x, p1.z, 1.2)) {
         treePositions.push({ x: p1.x, z: p1.z, s: 0.9 + (Math.abs(s) % 3) * 0.12 });
       }
@@ -3309,9 +3809,9 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
       treePositions.push({ x: p2.x, z: p2.z, s: 0.85 + (Math.abs(s) % 4) * 0.1 });
     }
   }
-  for (let gx = -200; gx <= 200; gx += 32) {
-    for (let gz = -200; gz <= 200; gz += 32) {
-      if (gx > -25 && gx < 48 && gz > -42 && gz < 22) continue;
+  for (let gx = -320; gx <= 320; gx += 32) {
+    for (let gz = -320; gz <= 320; gz += 32) {
+      if (gx > 0 && gx < 48 && gz > -52 && gz < 16) continue;
       const tx = gx + ((Math.abs(gx * 7 + gz * 3) % 11) - 5);
       const tz = gz + ((Math.abs(gx * 3 + gz * 13) % 11) - 5);
       if (isPointClearOfAllRoads(tx, tz, 1.5)) {
@@ -3371,7 +3871,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     { x: -45, z: 10, w: 11, h: 14, d: 11, rotY: Math.PI / 4, style: 'office', idx: 1 },
     { x: -25, z: 10, w: 9, h: 7.5, d: 8.5, rotY: Math.PI / 4, style: 'ruko', idx: 2 },
     { x: -46, z: -20, w: 12, h: 9.5, d: 10, rotY: Math.PI / 4, style: 'residential', idx: 3 },
-    { x: -16, z: -42, w: 12, h: 10.5, d: 9, rotY: Math.PI / 4, style: 'ruko', idx: 4 },
+    { x: -6, z: -52, w: 12, h: 10.5, d: 9, rotY: Math.PI / 4, style: 'ruko', idx: 4 },
     { x: 10, z: -44, w: 12, h: 14, d: 10, rotY: Math.PI / 4, style: 'office', idx: 5 },
     { x: 76, z: -30, w: 13, h: 13, d: 11, rotY: CITRA_GROUP_ROT_Y, style: 'office', idx: 6 },
     { x: 80, z: 10, w: 12, h: 9, d: 11, rotY: CITRA_GROUP_ROT_Y, style: 'ruko', idx: 7 },
@@ -3381,12 +3881,12 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     { x: -84, z: 86, w: 13, h: 8, d: 11, rotY: 0, style: 'residential', idx: 11 },
   ];
 
-  // Fill outer city blocks across all 4 quadrants up to ±210m using strict road exclusion checks
+  // Fill outer city blocks across all 4 quadrants up to ±330m using strict road exclusion checks
   const isInsideSekolahZone = (wx: number, wz: number) =>
-    wx > -16 && wx < 48 && wz > -42 && wz < 22;
+    wx > 0 && wx < 48 && wz > -52 && wz < 16;
 
-  for (let bx = -195; bx <= 195; bx += 28) {
-    for (let bz = -195; bz <= 195; bz += 26) {
+  for (let bx = -330; bx <= 330; bx += 28) {
+    for (let bz = -330; bz <= 330; bz += 26) {
       if (Math.abs(bx) < 62 && Math.abs(bz) < 62) continue; // Inner core covered by curated urbanSpecs & Sekolah X
       if (isInsideSekolahZone(bx, bz)) continue;
       const hash = Math.abs(bx * 17 + bz * 31);
@@ -3456,7 +3956,124 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     worldGroup.add(bGrp);
   }
 
-  // 14. Litter collectible mesh map (populated & toggled dynamically)
+  // 14. Compute exact world coordinates for Piezo Tiles & Street Lamps, plus Energy Flow Pool
+  worldGroup.updateMatrixWorld(true);
+  const _basisX = new THREE.Vector3();
+  const _basisY = new THREE.Vector3();
+  const _basisZ = new THREE.Vector3();
+
+  for (const lamp of streetLamps) {
+    lamp.pole.getWorldPosition(lamp.worldBasePos);
+    lamp.bulbMesh.getWorldPosition(lamp.worldBulbPos);
+  }
+
+  for (const tile of piezoTiles) {
+    tile.mesh.getWorldPosition(tile.worldPos);
+    tile.mesh.matrixWorld.extractBasis(_basisX, _basisY, _basisZ);
+    tile.worldRight.set(_basisX.x, 0, _basisX.z).normalize();
+    tile.worldForward.set(_basisY.x, 0, _basisY.z).normalize();
+
+    let bestIdx = 0;
+    let bestD2 = Infinity;
+    for (let i = 0; i < streetLamps.length; i++) {
+      const lp = streetLamps[i].worldBasePos;
+      const dx = lp.x - tile.worldPos.x;
+      const dz = lp.z - tile.worldPos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestIdx = i;
+      }
+    }
+    tile.nearestLampIndex = bestIdx;
+  }
+
+  const conduitGeo = track(new THREE.BoxGeometry(0.16, 0.04, 1));
+  const riserGeo = track(new THREE.CylinderGeometry(0.12, 0.14, 1, 8));
+  const orbCoreGeo = track(new THREE.SphereGeometry(0.15, 10, 8));
+  const orbAuraGeo = track(new THREE.SphereGeometry(0.34, 10, 8));
+  const energyPulses: EnergyPulseVisual[] = [];
+
+  for (let i = 0; i < 16; i++) {
+    const pGrp = new THREE.Group();
+    pGrp.visible = false;
+
+    const groundConduitMat = track(
+      new THREE.MeshBasicMaterial({
+        color: 0x22d3ee,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    const groundConduit = new THREE.Mesh(conduitGeo, groundConduitMat);
+    pGrp.add(groundConduit);
+
+    const poleRiserMat = track(
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    const poleRiser = new THREE.Mesh(riserGeo, poleRiserMat);
+    pGrp.add(poleRiser);
+
+    const orbs: EnergyPulseVisual['orbs'] = [];
+    for (let oi = 0; oi < 3; oi++) {
+      const oGrp = new THREE.Group();
+      const coreMat = track(
+        new THREE.MeshBasicMaterial({
+          color: 0xf0f9ff,
+          transparent: true,
+          opacity: 0.95,
+        })
+      );
+      const auraMat = track(
+        new THREE.MeshBasicMaterial({
+          color: oi === 1 ? 0xfde047 : 0x22d3ee,
+          transparent: true,
+          opacity: 0.65,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      oGrp.add(new THREE.Mesh(orbCoreGeo, coreMat));
+      oGrp.add(new THREE.Mesh(orbAuraGeo, auraMat));
+      pGrp.add(oGrp);
+      orbs.push({ group: oGrp, coreMat, auraMat });
+    }
+
+    worldGroup.add(pGrp);
+    energyPulses.push({
+      group: pGrp,
+      groundConduit,
+      groundConduitMat,
+      poleRiser,
+      poleRiserMat,
+      orbs,
+      active: false,
+      progress: 0,
+      duration: 0.9,
+      startPos: new THREE.Vector3(),
+      lampBasePos: new THREE.Vector3(),
+      lampBulbPos: new THREE.Vector3(),
+      targetLampIndex: 0,
+      boosted: false,
+    });
+  }
+
+  const energyBoostLights: THREE.PointLight[] = [];
+  for (let i = 0; i < 3; i++) {
+    const boostPt = new THREE.PointLight(0xe0f2fe, 0, 26, 1.5);
+    worldGroup.add(boostPt);
+    energyBoostLights.push(boostPt);
+  }
+
+  // 15. Litter collectible mesh map (populated & toggled dynamically)
   const litterMeshes = new Map<string, THREE.Group>();
 
   return {
@@ -3468,6 +4085,10 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     bollards,
     streetLightLampMat,
     streetPointLights,
+    piezoTiles,
+    streetLamps,
+    energyPulses,
+    energyBoostLights,
     cctvCones,
     cctvVisuals,
     vehicleHeadBeamMat,
