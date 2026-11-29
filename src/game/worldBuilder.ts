@@ -199,6 +199,7 @@ export interface WorldHandles {
   pelicans: Record<PelicanId, PelicanHandles>;
   extraPelicans: PelicanHandles[];
   pelicanButtons: PelicanButtonTarget[];
+  rvmLandmarks: Array<{ id: string; x: number; z: number }>;
   bollards: Record<string, BollardVisualHandles>;
   streetLightLampMat: THREE.MeshStandardMaterial;
   streetPointLights: THREE.PointLight[];
@@ -1881,10 +1882,10 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
 
   // Smart Guiding Signage Pillars ("Jalur Pemandu Cerdas") near main bus stops & crosswalks on Jalan Pendidikan
   buildSmartTactilePillar(jalanGroup, 20.45, 0.18, -0.3, 0);
-  buildSmartTactilePillar(jalanGroup, 20.45, 0.18, ZEBRA_2_S + 4.7, 0);
+  buildSmartTactilePillar(jalanGroup, 20.45, 0.18, ZEBRA_2_S + 5.2, 0);
   buildSmartTactilePillar(jalanGroup, -10.6, 0.18, -0.3, 0);
   buildSmartTactilePillar(jalanGroup, -10.6, 0.18, HALTE_SW_S - 8.3, 0);
-  buildSmartTactilePillar(jalanGroup, -10.6, 0.18, ZEBRA_2_S + 4.3, 0);
+  buildSmartTactilePillar(jalanGroup, -10.6, 0.18, ZEBRA_2_S - 6.5, 0);
 
   // Connecting Smart Tactile guide path + warning pads from Sekolah X gate (u = 24.3 -> 19.15 at s = SCHOOL_GATE_S)
   registerSmartTactileStrip(
@@ -2482,6 +2483,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     })
   );
 
+  const registeredRvmGroups: THREE.Group[] = [];
   const buildRvmStation = (
     parent: THREE.Object3D,
     x: number,
@@ -2492,6 +2494,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     const rvmGroup = new THREE.Group();
     rvmGroup.position.set(x, y, z);
     rvmGroup.rotation.y = rotY;
+    registeredRvmGroups.push(rvmGroup);
 
     const rvmKiosk = new THREE.Mesh(track(new THREE.BoxGeometry(0.95, 1.85, 0.78)), rvmBodyMat);
     rvmKiosk.position.y = 0.925;
@@ -3889,7 +3892,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   extraPelicans.push(pembEastPelican);
 
   buildSmartTactilePillar(pembangunanGroup, -10.6, 0.18, pembZebraWestX + 4.3, 0);
-  buildSmartTactilePillar(pembangunanGroup, 10.6, 0.18, pembZebraEastX + 4.0, Math.PI);
+  buildSmartTactilePillar(pembangunanGroup, 10.6, 0.18, pembZebraEastX - 4.8, 0);
 
   // Exact mitered side-road driveway cuts along Jalan Pembangunan north (pSide=+1) & south (pSide=-1) sidewalks
   const pembDiagCut: MiterCutSpec = {
@@ -4457,6 +4460,17 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     });
   }
 
+  const rvmLandmarks: Array<{ id: string; x: number; z: number }> = [];
+  const _rvmWorldPos = new THREE.Vector3();
+  registeredRvmGroups.forEach((rg, idx) => {
+    rg.getWorldPosition(_rvmWorldPos);
+    rvmLandmarks.push({
+      id: `rvm-station-${idx}`,
+      x: _rvmWorldPos.x,
+      z: _rvmWorldPos.z,
+    });
+  });
+
   for (const tile of piezoTiles) {
     tile.mesh.getWorldPosition(tile.worldPos);
     tile.mesh.matrixWorld.extractBasis(_basisX, _basisY, _basisZ);
@@ -4683,6 +4697,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     pelicans,
     extraPelicans,
     pelicanButtons,
+    rvmLandmarks,
     bollards,
     streetLightLampMat,
     streetPointLights,

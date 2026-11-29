@@ -52,6 +52,12 @@ import {
   ZEBRA_2_S,
 } from './simLogic';
 import type { BollardClusterState, BusState, VehicleState } from './types';
+import {
+  buildTactileCornerGraph,
+  computeRelativeSide,
+  type GuidanceNodeLike,
+  VoiceGuidanceController,
+} from './tactileGuidance';
 
 test('suToWorld and worldToSU are exact inverses', () => {
   const pt = suToWorld(12.5, -8.25);
@@ -412,4 +418,227 @@ test('Road exclusion checks reject road points and all Sekolah X buildings & pro
     if (res.justDocked) dockedSw = true;
   }
   assert.equal(dockedSw, true, 'Koridor 1 bus must dock cleanly at moved Halte SW');
+});
+
+test('Directional voice guidance computes relative left/right turns, landmarks, off-path warning, and anti-spam cooldowns', () => {
+  // Facing North (-Z, yaw = Math.PI): East (+X) is right ('kanan'), West (-X) is left ('kiri')
+  assert.equal(computeRelativeSide(0, 0, Math.PI, 5, 0), 'kanan');
+  assert.equal(computeRelativeSide(0, 0, Math.PI, -5, 0), 'kiri');
+
+  // Facing SE (+s, yaw = Math.PI/4): NE (+u) is left ('kiri'), SW (-u) is right ('kanan')
+  const nePt = suToWorld(10, 23);
+  const onPath = suToWorld(10, 19);
+  assert.equal(computeRelativeSide(onPath.x, onPath.z, Math.PI / 4, nePt.x, nePt.z), 'kiri');
+
+  // Build synthetic L-corner: straight_a (x = 0..9.8) turning right (+Z) onto corner_b (x = 10.6, z = 0.8..5.0)
+  const nodes: GuidanceNodeLike[] = [
+    {
+      id: 0,
+      chainId: 'straight_a',
+      seqIndex: 0,
+      worldPos: { x: 0, z: 0 },
+      dirVec: { x: 1, z: 0 },
+      isJunction: false,
+      zoneLabel: 'sidewalk',
+    },
+    {
+      id: 1,
+      chainId: 'straight_a',
+      seqIndex: 1,
+      worldPos: { x: 1.4, z: 0 },
+      dirVec: { x: 1, z: 0 },
+      isJunction: false,
+      zoneLabel: 'sidewalk',
+    },
+    {
+      id: 2,
+      chainId: 'straight_a',
+      seqIndex: 2,
+      worldPos: { x: 5.6, z: 0 },
+      dirVec: { x: 1, z: 0 },
+      isJunction: false,
+      zoneLabel: 'sidewalk',
+    },
+    {
+      id: 3,
+      chainId: 'straight_a',
+      seqIndex: 3,
+      worldPos: { x: 9.8, z: 0 },
+      dirVec: { x: 1, z: 0 },
+      isJunction: false,
+      zoneLabel: 'sidewalk',
+    },
+    {
+      id: 4,
+      chainId: 'corner_b',
+      seqIndex: 0,
+      worldPos: { x: 10.6, z: 0.8 },
+      dirVec: { x: 0, z: 1 },
+      isJunction: false,
+      zoneLabel: 'sidewalk',
+    },
+    {
+      id: 5,
+      chainId: 'corner_b',
+      seqIndex: 1,
+      worldPos: { x: 10.6, z: 2.2 },
+      dirVec: { x: 0, z: 1 },
+      isJunction: false,
+      zoneLabel: 'sidewalk',
+    },
+    {
+      id: 6,
+      chainId: 'corner_b',
+      seqIndex: 2,
+      worldPos: { x: 10.6, z: 3.6 },
+      dirVec: { x: 0, z: 1 },
+      isJunction: false,
+      zoneLabel: 'sidewalk',
+    },
+    {
+      id: 7,
+      chainId: 'corner_b',
+      seqIndex: 3,
+      worldPos: { x: 10.6, z: 5.0 },
+      dirVec: { x: 0, z: 1 },
+      isJunction: false,
+      zoneLabel: 'sidewalk',
+    },
+    {
+      id: 8,
+      chainId: 'z1_lead_ne',
+      seqIndex: 0,
+      worldPos: { x: 22.0, z: 0 },
+      dirVec: { x: 0, z: 1 },
+      isJunction: true,
+      zoneLabel: 'crosswalk',
+    },
+  ];
+
+  const halteLandmarks = [{ id: 'halte_ne', x: 30, z: 20 }];
+  const rvmLandmarks = [{ id: 'rvm-1', x: 1.4, z: -2.0 }];
+  const pelicanButtons = [{ id: 'z1-btn', pelicanId: 'zebra_1' as const, x: 22.5, z: 0.5 }];
+  const corners = buildTactileCornerGraph(nodes, halteLandmarks);
+  assert.ok(corners.length >= 1, 'Corner graph must detect perpendicular tactile junction');
+
+  const controller = new VoiceGuidanceController();
+
+  // 1. Stepping onto straight path triggers straight prompt once and does NOT repeat endlessly
+  const cue1 = controller.evaluate({
+    nowSec: 10.0,
+    dt: 0.05,
+    onRoad: false,
+    isMoving: true,
+    playerX: 0,
+    playerZ: 0,
+    playerYaw: Math.PI / 2, // facing +X
+    steppedNode: nodes[0],
+    nearestNodeDist: 0.1,
+    nodes,
+    corners,
+    halteLandmarks,
+    rvmLandmarks: [],
+    pelicanButtons,
+  });
+  assert.equal(cue1?.category, 'straight');
+  assert.equal(cue1?.speakText, 'Jalur lurus, ikuti ubin pemandu');
+
+  const repeatStraight = controller.evaluate({
+    nowSec: 16.0,
+    dt: 0.05,
+    onRoad: false,
+    isMoving: true,
+    playerX: 1.4,
+    playerZ: 0,
+    playerYaw: Math.PI / 2,
+    steppedNode: nodes[1],
+    nearestNodeDist: 0.1,
+    nodes,
+    corners,
+    halteLandmarks,
+    rvmLandmarks: [],
+    pelicanButtons,
+  });
+  assert.equal(repeatStraight, null, 'Must not repeat straight prompt while still on same segment');
+
+  // 2. Approaching corner while facing +X toward corner_b (+Z = right) triggers Belok kanan
+  const turnCue = controller.evaluate({
+    nowSec: 18.5,
+    dt: 0.05,
+    onRoad: false,
+    isMoving: true,
+    playerX: 7.5,
+    playerZ: 0,
+    playerYaw: Math.PI / 2,
+    steppedNode: nodes[3],
+    nearestNodeDist: 0.4,
+    nodes,
+    corners,
+    halteLandmarks,
+    rvmLandmarks: [],
+    pelicanButtons,
+  });
+  assert.equal(turnCue?.category, 'turn');
+  assert.ok(turnCue?.speakText.startsWith('Belok kanan'));
+
+  // 3. Urgent crosswalk warning cancels/overrides immediately
+  const cwCue = controller.evaluate({
+    nowSec: 19.6,
+    dt: 0.05,
+    onRoad: false,
+    isMoving: true,
+    playerX: 22.0,
+    playerZ: 0,
+    playerYaw: Math.PI / 2,
+    steppedNode: nodes[8],
+    nearestNodeDist: 0.1,
+    nodes,
+    corners,
+    halteLandmarks,
+    rvmLandmarks: [],
+    pelicanButtons,
+  });
+  assert.equal(cwCue?.category, 'crosswalk');
+  assert.equal(cwCue?.urgent, true);
+  assert.ok(cwCue?.speakText.includes('zebra cross'));
+
+  // 4. Facility RVM left/right cue (facing +X, RVM at z=-2.0 is to the left)
+  const rvmCue = controller.evaluate({
+    nowSec: 25.0,
+    dt: 0.05,
+    onRoad: false,
+    isMoving: true,
+    playerX: 1.4,
+    playerZ: 0,
+    playerYaw: Math.PI / 2,
+    steppedNode: nodes[1],
+    nearestNodeDist: 0.1,
+    nodes,
+    corners,
+    halteLandmarks,
+    rvmLandmarks,
+    pelicanButtons,
+  });
+  assert.equal(rvmCue?.category, 'facility');
+  assert.equal(rvmCue?.speakText, 'Zona Reverse Vending Machine di sebelah kiri');
+
+  // 5. Stepping off onto regular sidewalk triggers off-path warning
+  const offCue = controller.evaluate({
+    nowSec: 28.0,
+    dt: 0.05,
+    onRoad: false,
+    isMoving: true,
+    playerX: 1.4,
+    playerZ: 3.2,
+    playerYaw: Math.PI / 2,
+    steppedNode: null,
+    nearestNodeDist: 2.2,
+    nodes,
+    corners,
+    halteLandmarks,
+    rvmLandmarks: [],
+    pelicanButtons,
+  });
+  assert.equal(offCue?.category, 'off_path');
+  assert.equal(offCue?.speakText, 'Anda keluar dari jalur pemandu');
 });

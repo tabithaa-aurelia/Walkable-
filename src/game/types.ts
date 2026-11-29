@@ -152,6 +152,8 @@ export interface ActiveFineBadge {
   sublabel: string;
 }
 
+export type TactileVoiceCategory = 'straight' | 'turn' | 'crosswalk' | 'facility' | 'off_path';
+
 export interface HudSnapshot {
   gameState: GameState;
   role: McRole;
@@ -179,6 +181,11 @@ export interface HudSnapshot {
   tactileGuidanceBanner?: {
     text: string;
     zone: 'crosswalk' | 'halte' | 'sidewalk';
+  } | null;
+  voiceGuidanceEnabled: boolean;
+  voiceGuidanceSubtitle: {
+    text: string;
+    category: TactileVoiceCategory;
   } | null;
   muted: boolean;
   lastTripSummary: {

@@ -20,6 +20,7 @@ export default function App() {
   const [role, setRole] = useState<McRole>('reguler');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('siang');
   const [muted, setMuted] = useState(false);
+  const [voiceGuidanceEnabled, setVoiceGuidanceEnabled] = useState(true);
   const [cameraPreset, setCameraPreset] = useState<'follow' | 'overview'>('follow');
   const [activeModal, setActiveModal] = useState<'none' | 'ticket' | 'officer' | 'help_center'>('none');
 
@@ -47,6 +48,8 @@ export default function App() {
     activeFines: [],
     notifications: [],
     tactileGuidanceBanner: null,
+    voiceGuidanceEnabled: true,
+    voiceGuidanceSubtitle: null,
     muted: false,
     lastTripSummary: null,
   }));
@@ -122,12 +125,14 @@ export default function App() {
         role={role}
         timeOfDay={timeOfDay}
         muted={muted}
+        voiceGuidanceEnabled={voiceGuidanceEnabled}
         modalOpen={activeModal !== 'none'}
         onHudUpdate={setHud}
         onOpenTicketModal={() => setActiveModal('ticket')}
         onOpenOfficerModal={(mode = 'officer') => setActiveModal(mode)}
         onTripComplete={handleTripComplete}
         onTogglePause={handleTogglePause}
+        onToggleVoiceGuidance={() => setVoiceGuidanceEnabled((v) => !v)}
         apiRef={apiRef}
       />
 
@@ -147,6 +152,7 @@ export default function App() {
           cameraPreset={cameraPreset}
           onChangeTime={setTimeOfDay}
           onToggleCamera={handleToggleCamera}
+          onToggleVoiceGuidance={() => setVoiceGuidanceEnabled((v) => !v)}
           onToggleMute={() => setMuted((m) => !m)}
           onPause={() => setGameState('paused')}
           onTriggerInteract={() => apiRef.current?.triggerInteract()}

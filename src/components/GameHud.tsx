@@ -1,4 +1,5 @@
 import {
+  AudioLines,
   Camera,
   Pause,
   Recycle,
@@ -16,6 +17,7 @@ interface GameHudProps {
   cameraPreset: 'follow' | 'overview';
   onChangeTime: (t: TimeOfDay) => void;
   onToggleCamera: () => void;
+  onToggleVoiceGuidance: () => void;
   onToggleMute: () => void;
   onPause: () => void;
   onTriggerInteract: () => void;
@@ -26,6 +28,7 @@ export function GameHud({
   cameraPreset,
   onChangeTime,
   onToggleCamera,
+  onToggleVoiceGuidance,
   onToggleMute,
   onPause,
   onTriggerInteract,
@@ -197,6 +200,32 @@ export function GameHud({
 
           <button
             type="button"
+            onClick={onToggleVoiceGuidance}
+            data-testid="voice-guidance-toggle"
+            aria-pressed={hud.voiceGuidanceEnabled}
+            aria-label={
+              hud.voiceGuidanceEnabled
+                ? 'Matikan Audio Penunjuk Arah (V)'
+                : 'Nyalakan Audio Penunjuk Arah (V)'
+            }
+            title="Audio Penunjuk Arah Jalur Pemandu [V]"
+            className={`flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold shadow-lg transition-colors ${
+              hud.voiceGuidanceEnabled
+                ? 'border-amber-400/80 bg-slate-950/92 text-amber-300 hover:bg-slate-800'
+                : 'border-slate-700/85 bg-slate-950/90 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+            }`}
+          >
+            <AudioLines
+              className={`h-4 w-4 ${hud.voiceGuidanceEnabled ? 'text-amber-400' : 'text-slate-500'}`}
+            />
+            <span className="hidden sm:inline">Pemandu</span>
+            <span className="font-mono-tabular rounded bg-slate-800 px-1 py-0.5 text-[10px] font-bold text-slate-200">
+              V
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleMute}
             aria-label={hud.muted ? 'Nyalakan Suara' : 'Bisukan Suara'}
             className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-700/85 bg-slate-950/90 text-slate-200 shadow-lg hover:bg-slate-800"
@@ -232,8 +261,32 @@ export function GameHud({
           </div>
         </div>
 
-        {/* Bottom-Center: Interactive [E] Action Button */}
-        <div className="mx-auto flex flex-col items-center gap-2">
+        {/* Bottom-Center: Active Voice Guidance Subtitle + Interactive [E] Action Button */}
+        <div className="mx-auto flex max-w-xl flex-col items-center gap-2">
+          {hud.voiceGuidanceSubtitle && (
+            <div
+              data-testid="voice-guidance-subtitle"
+              role="status"
+              className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-lg ${
+                hud.voiceGuidanceSubtitle.category === 'crosswalk'
+                  ? 'border-amber-400/90 bg-slate-950/95 text-amber-200'
+                  : hud.voiceGuidanceSubtitle.category === 'off_path'
+                    ? 'border-rose-400/85 bg-slate-950/95 text-rose-200'
+                    : hud.voiceGuidanceSubtitle.category === 'facility'
+                      ? 'border-emerald-400/85 bg-slate-950/95 text-emerald-200'
+                      : hud.voiceGuidanceSubtitle.category === 'turn'
+                        ? 'border-sky-400/85 bg-slate-950/95 text-sky-200'
+                        : 'border-amber-300/70 bg-slate-950/92 text-slate-100'
+              }`}
+            >
+              <Volume2 className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                <strong className="font-display text-white">Audio Pemandu:</strong>{' '}
+                &ldquo;{hud.voiceGuidanceSubtitle.text}&rdquo;
+              </span>
+            </div>
+          )}
+
           {hud.activePrompt && (
             <button
               type="button"

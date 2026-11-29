@@ -1,6 +1,9 @@
+import type { TactileVoiceCategory } from './types';
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   public muted = false;
+  public voiceGuidanceEnabled = true;
 
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
@@ -41,10 +44,19 @@ class SoundEngine {
     osc.stop(now + duration + 0.02);
   }
 
-  public speakIndonesian(text: string): void {
+  public setVoiceGuidanceEnabled(enabled: boolean): void {
+    this.voiceGuidanceEnabled = enabled;
+    if (!enabled) {
+      this.stopSpeech();
+    }
+  }
+
+  public speakIndonesian(text: string, cancelPrevious = true): void {
     if (this.muted || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
-      window.speechSynthesis.cancel();
+      if (cancelPrevious) {
+        window.speechSynthesis.cancel();
+      }
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'id-ID';
       const voices = window.speechSynthesis.getVoices();
@@ -52,7 +64,7 @@ class SoundEngine {
       if (idVoice) utter.voice = idVoice;
       utter.rate = 1.02;
       utter.pitch = 1.0;
-      utter.volume = 0.85;
+      utter.volume = 0.88;
       window.speechSynthesis.speak(utter);
     } catch {
       // Ignore speechSynthesis failures in headless environments
@@ -144,6 +156,34 @@ class SoundEngine {
     if (isJunction) {
       this.playTone(1318.51, 0.13, 'sine', 0.035, 0.16);
     }
+  }
+
+  public playTactileDirectionCue(
+    text: string,
+    category: TactileVoiceCategory,
+    urgent = false
+  ): void {
+    if (!this.voiceGuidanceEnabled || this.muted) return;
+
+    if (category === 'crosswalk') {
+      this.playTone(880, 0.09, 'triangle', 0.055, 0);
+      this.playTone(1174.66, 0.09, 'triangle', 0.055, 0.09);
+      this.playTone(1318.51, 0.14, 'sine', 0.05, 0.18);
+    } else if (category === 'turn') {
+      this.playTone(659.25, 0.08, 'sine', 0.045, 0);
+      this.playTone(880, 0.12, 'sine', 0.045, 0.08);
+    } else if (category === 'facility') {
+      this.playTone(523.25, 0.09, 'sine', 0.045, 0);
+      this.playTone(659.25, 0.09, 'sine', 0.045, 0.08);
+      this.playTone(783.99, 0.14, 'sine', 0.045, 0.16);
+    } else if (category === 'off_path') {
+      this.playTone(440, 0.11, 'triangle', 0.05, 0);
+      this.playTone(349.23, 0.15, 'triangle', 0.05, 0.11);
+    } else {
+      this.playTactileGuidanceChime(false);
+    }
+
+    this.speakIndonesian(text, urgent || true);
   }
 
   public playHazardAlert(): void {

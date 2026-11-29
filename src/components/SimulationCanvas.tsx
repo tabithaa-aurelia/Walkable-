@@ -7,6 +7,8 @@ import {
   applyComfortDelta,
   canBoardBus,
   CCTV_ZONE_SPECS,
+  CITRA_GROUP_X,
+  CITRA_GROUP_Z,
   computeBusEtaSeconds,
   createInitialBollards,
   createInitialPelicans,
@@ -24,6 +26,7 @@ import {
   HALTE_NE_U,
   HALTE_SW_S,
   HALTE_SW_U,
+  JALAN_PEMBANGUNAN_Z,
   LAYANG_S_DECK_S,
   LAYANG_S_RAMP_N0,
   NE_HALTE_BYPASS_U,
@@ -53,6 +56,10 @@ import {
   ZEBRA_1_S,
   ZEBRA_2_S,
 } from '../game/simLogic';
+import {
+  buildTactileCornerGraph,
+  VoiceGuidanceController,
+} from '../game/tactileGuidance';
 import type {
   ActiveFineBadge,
   BollardClusterState,
@@ -66,6 +73,7 @@ import type {
   NpcKind,
   NpcLitterPhase,
   PelicanState,
+  TactileVoiceCategory,
   TechNotification,
   TicketInfo,
   TimeOfDay,
@@ -99,6 +107,7 @@ interface SimulationCanvasProps {
   role: McRole;
   timeOfDay: TimeOfDay;
   muted: boolean;
+  voiceGuidanceEnabled: boolean;
   modalOpen: boolean;
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onOpenTicketModal: () => void;
@@ -111,6 +120,7 @@ interface SimulationCanvasProps {
     tripsCompleted: number;
   }) => void;
   onTogglePause: () => void;
+  onToggleVoiceGuidance: () => void;
   apiRef: React.MutableRefObject<SimulationApi | null>;
 }
 
@@ -166,12 +176,14 @@ export function SimulationCanvas({
   role,
   timeOfDay,
   muted,
+  voiceGuidanceEnabled,
   modalOpen,
   onHudUpdate,
   onOpenTicketModal,
   onOpenOfficerModal,
   onTripComplete,
   onTogglePause,
+  onToggleVoiceGuidance,
   apiRef,
 }: SimulationCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -180,6 +192,7 @@ export function SimulationCanvas({
   const gameStateRef = useRef(gameState);
   const roleRef = useRef(role);
   const timeOfDayRef = useRef(timeOfDay);
+  const voiceGuidanceEnabledRef = useRef(voiceGuidanceEnabled);
   const modalOpenRef = useRef(modalOpen);
   const callbacksRef = useRef({
     onHudUpdate,
@@ -187,6 +200,7 @@ export function SimulationCanvas({
     onOpenOfficerModal,
     onTripComplete,
     onTogglePause,
+    onToggleVoiceGuidance,
   });
 
   useEffect(() => {
@@ -210,14 +224,20 @@ export function SimulationCanvas({
   }, [muted]);
 
   useEffect(() => {
+    voiceGuidanceEnabledRef.current = voiceGuidanceEnabled;
+    soundEngine.setVoiceGuidanceEnabled(voiceGuidanceEnabled);
+  }, [voiceGuidanceEnabled]);
+
+  useEffect(() => {
     callbacksRef.current = {
       onHudUpdate,
       onOpenTicketModal,
       onOpenOfficerModal,
       onTripComplete,
       onTogglePause,
+      onToggleVoiceGuidance,
     };
-  }, [onHudUpdate, onOpenTicketModal, onOpenOfficerModal, onTripComplete, onTogglePause]);
+  }, [onHudUpdate, onOpenTicketModal, onOpenOfficerModal, onTripComplete, onTogglePause, onToggleVoiceGuidance]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -340,7 +360,19 @@ export function SimulationCanvas({
       tactileBannerTimer: 0,
       tactileBannerText: '',
       tactileBannerZone: 'sidewalk' as 'crosswalk' | 'halte' | 'sidewalk',
+      voiceSubtitleTimer: 0,
+      voiceSubtitleText: '',
+      voiceSubtitleCategory: 'straight' as TactileVoiceCategory,
     };
+
+    const halteNeWorld = suToWorld(HALTE_NE_S, NE_TACTILE_WIDE_U);
+    const halteSwWorld = suToWorld(HALTE_SW_S, -TACTILE_GUIDE_U);
+    const halteLandmarks = [
+      { id: 'halte_ne', x: halteNeWorld.x, z: halteNeWorld.z },
+      { id: 'halte_sw', x: halteSwWorld.x, z: halteSwWorld.z },
+    ];
+    const tactileCorners = buildTactileCornerGraph(world.smartTactileNodes, halteLandmarks);
+    const voiceController = new VoiceGuidanceController();
 
     const smartChainMap = new Map<string, SmartTactileNode[]>();
     for (const stNode of world.smartTactileNodes) {
@@ -687,6 +719,8 @@ export function SimulationCanvas({
         simState.playerZ = resetSpawn.z;
         simState.playerYaw = Math.PI / 4;
         simState.cameraPreset = 'follow';
+        voiceController.reset();
+        simState.voiceSubtitleTimer = 0;
       },
       setCameraPreset: (preset) => {
         simState.cameraPreset = preset;
@@ -702,6 +736,9 @@ export function SimulationCanvas({
       }
       if (code === 'KeyE' && !e.repeat) {
         performInteract();
+      }
+      if (code === 'KeyV' && !e.repeat && gameStateRef.current === 'playing' && !modalOpenRef.current) {
+        callbacksRef.current.onToggleVoiceGuidance();
       }
       if ((code === 'Escape' || code === 'KeyP') && !e.repeat && gameStateRef.current === 'playing') {
         callbacksRef.current.onTogglePause();
@@ -806,6 +843,14 @@ export function SimulationCanvas({
                 zone: simState.tactileBannerZone,
               }
             : null,
+        voiceGuidanceEnabled: voiceGuidanceEnabledRef.current,
+        voiceGuidanceSubtitle:
+          voiceGuidanceEnabledRef.current && simState.voiceSubtitleTimer > 0
+            ? {
+                text: simState.voiceSubtitleText,
+                category: simState.voiceSubtitleCategory,
+              }
+            : null,
         muted: soundEngine.muted,
         lastTripSummary: simState.lastTripSummary,
       });
@@ -816,9 +861,12 @@ export function SimulationCanvas({
     // Piezo tile & Smart Tactile Guiding Block helper state
     let prevPlayerTileIdx = -1;
     const npcPrevPositions = new Map<string, { x: number; z: number }>();
-    const findNearestSmartTactileNode = (wx: number, wz: number, maxDist = 0.92): SmartTactileNode | null => {
+    const findNearestSmartTactileNodeWithDist = (
+      wx: number,
+      wz: number
+    ): { node: SmartTactileNode | null; dist: number } => {
       let best: SmartTactileNode | null = null;
-      let bestD2 = maxDist * maxDist;
+      let bestD2 = Infinity;
       for (const n of world.smartTactileNodes) {
         const dx = wx - n.worldPos.x;
         const dz = wz - n.worldPos.z;
@@ -828,7 +876,11 @@ export function SimulationCanvas({
           best = n;
         }
       }
-      return best;
+      return { node: best, dist: best ? Math.sqrt(bestD2) : Infinity };
+    };
+    const findNearestSmartTactileNode = (wx: number, wz: number, maxDist = 0.92): SmartTactileNode | null => {
+      const { node, dist } = findNearestSmartTactileNodeWithDist(wx, wz);
+      return node && dist <= maxDist ? node : null;
     };
     const triggerSmartTactileStep = (
       node: SmartTactileNode,
@@ -866,7 +918,9 @@ export function SimulationCanvas({
           simState.hasSteppedSmartTactile = true;
         }
         if (isFirstTouch || (node.isJunction && simState.tactileChimeCooldown <= 0)) {
-          soundEngine.playTactileGuidanceChime(node.isJunction);
+          if (!voiceGuidanceEnabledRef.current) {
+            soundEngine.playTactileGuidanceChime(node.isJunction);
+          }
           simState.tactileChimeCooldown = 6.5;
           simState.tactileBannerTimer = 4.2;
           simState.tactileBannerZone = node.zoneLabel;
@@ -1491,15 +1545,49 @@ export function SimulationCanvas({
           playerChar.group.rotation.y = simState.playerYaw;
           animatePlayerMesh(playerChar, distMoved);
 
-          // Check player stepping on Smart Tactile Guiding Block
-          const steppedPlayerNode = !onRoad
-            ? findNearestSmartTactileNode(simState.playerX, simState.playerZ, 0.92)
-            : null;
+          // Check player stepping on Smart Tactile Guiding Block + Directional Voice Guidance
+          const { node: nearestTactileNode, dist: nearestTactileDist } = findNearestSmartTactileNodeWithDist(
+            simState.playerX,
+            simState.playerZ
+          );
+          const steppedPlayerNode =
+            nearestTactileNode && nearestTactileDist <= 0.92 ? nearestTactileNode : null;
           if (steppedPlayerNode) {
             triggerSmartTactileStep(steppedPlayerNode, pMoveDx, pMoveDz, true);
             simState.playerPrevTactileId = steppedPlayerNode.id;
           } else {
             simState.playerPrevTactileId = -1;
+          }
+
+          const onPembRoad = Math.abs(simState.playerZ - JALAN_PEMBANGUNAN_Z) < 6.8;
+          const onCitraRoad =
+            Math.abs(simState.playerX - CITRA_GROUP_X) < 6.8 && simState.playerZ <= CITRA_GROUP_Z;
+          const onAnyRoad = onRoad || onPembRoad || onCitraRoad;
+          const voiceCue = voiceController.evaluate({
+            nowSec: now / 1000,
+            dt,
+            onRoad: onAnyRoad,
+            isMoving: distMoved > 0.002,
+            playerX: simState.playerX,
+            playerZ: simState.playerZ,
+            playerYaw: simState.playerYaw,
+            steppedNode: steppedPlayerNode,
+            nearestNodeDist: nearestTactileDist,
+            nodes: world.smartTactileNodes,
+            corners: tactileCorners,
+            halteLandmarks,
+            rvmLandmarks: world.rvmLandmarks,
+            pelicanButtons: world.pelicanButtons,
+          });
+          if (voiceCue && voiceGuidanceEnabledRef.current) {
+            soundEngine.playTactileDirectionCue(
+              voiceCue.speakText,
+              voiceCue.category,
+              voiceCue.urgent
+            );
+            simState.voiceSubtitleText = voiceCue.subtitleText;
+            simState.voiceSubtitleCategory = voiceCue.category;
+            simState.voiceSubtitleTimer = 5.0;
           }
 
           // Jaywalking safety check
@@ -1798,6 +1886,9 @@ export function SimulationCanvas({
         }
         if (simState.tactileBannerTimer > 0) {
           simState.tactileBannerTimer = Math.max(0, simState.tactileBannerTimer - dt);
+        }
+        if (simState.voiceSubtitleTimer > 0) {
+          simState.voiceSubtitleTimer = Math.max(0, simState.voiceSubtitleTimer - dt);
         }
 
         for (const node of world.smartTactileNodes) {
