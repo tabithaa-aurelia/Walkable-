@@ -4,14 +4,31 @@ export type TimeOfDay = 'siang' | 'sore' | 'malam';
 
 export type GameState = 'title' | 'playing' | 'paused' | 'gameover';
 
+export type PelicanId =
+  | 'zebra_1'
+  | 'zebra_2'
+  | 'zebra_citra'
+  | 'zebra_pemb_w'
+  | 'zebra_pemb_e';
+
+export type PelicanRoadId = 'jalan_pendidikan' | 'jalan_citra_bakti' | 'jalan_pembangunan';
+
 export type PelicanPhase = 'idle' | 'warning' | 'crossing' | 'cooldown';
 
 export interface PelicanState {
-  id: 'zebra_1' | 'zebra_2';
+  id: PelicanId;
+  road: PelicanRoadId;
   sCenter: number;
   phase: PelicanPhase;
   timer: number;
   countdown: number;
+}
+
+export interface PelicanButtonTarget {
+  id: string;
+  pelicanId: PelicanId;
+  x: number;
+  z: number;
 }
 
 export type BusPhase = 'cruising' | 'approaching' | 'docked' | 'departing';

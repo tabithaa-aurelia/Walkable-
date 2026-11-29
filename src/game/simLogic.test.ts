@@ -15,6 +15,7 @@ import {
   evaluateBollardSensor,
   findClearPositionOutward,
   findNearestCctv,
+  findNearestIdlePelicanButton,
   findNearestRvm,
   getJalanLayangPose,
   getOfficerReply,
@@ -80,6 +81,37 @@ test('Pelican crossing transitions idle -> warning -> crossing -> cooldown -> id
   const resDone = stepPelican(pelican, 2.6);
   assert.equal(resDone.finished, true);
   assert.equal(pelican.phase, 'idle');
+});
+
+test('All map Pelican crossings register cleanly and trigger via standardized nearest-button proximity', () => {
+  const pelicans = createInitialPelicans();
+  assert.deepEqual(
+    pelicans.map((p) => p.id),
+    ['zebra_1', 'zebra_2', 'zebra_citra', 'zebra_pemb_w', 'zebra_pemb_e']
+  );
+
+  const buttons = [
+    { id: 'zebra_1-pole-pos', pelicanId: 'zebra_1' as const, x: 7.9, z: -17.7 },
+    { id: 'zebra_2-pole-neg', pelicanId: 'zebra_2' as const, x: 40.8, z: 52.3 },
+    { id: 'zebra_citra-pole-pos', pelicanId: 'zebra_citra' as const, x: 62.5, z: 0.0 },
+    { id: 'zebra_pemb_w-pole-neg', pelicanId: 'zebra_pemb_w' as const, x: 18.0, z: 67.8 },
+    { id: 'zebra_pemb_e-pole-pos', pelicanId: 'zebra_pemb_e' as const, x: 107.0, z: 52.2 },
+  ];
+
+  for (const btn of buttons) {
+    const hit = findNearestIdlePelicanButton(btn.x + 2.5, btn.z - 2.0, buttons, pelicans, 3.8);
+    assert.ok(hit !== null, `Button ${btn.id} must be detected within 3.8 units`);
+    assert.equal(hit.pelican.id, btn.pelicanId);
+  }
+
+  // Triggering a side-road crossing must transition it without falsely stopping Jalan Pendidikan vehicles
+  const citraHit = findNearestIdlePelicanButton(62.5, 0.5, buttons, pelicans, 3.8)!;
+  assert.equal(triggerPelican(citraHit.pelican), true);
+  assert.equal(citraHit.pelican.phase, 'warning');
+  assert.equal(findNearestIdlePelicanButton(62.5, 0.5, buttons, pelicans, 3.8), null);
+
+  const { targetSpeed } = computeVehicleTargetSpeed(-20, 1, 10, pelicans, Infinity);
+  assert.equal(targetSpeed, 10, 'Jalan Citra Bakti crossing must not block Jalan Pendidikan traffic');
 });
 
 test('Vehicles decelerate gradually and stop strictly behind the white stop line', () => {
@@ -299,16 +331,16 @@ test('Road exclusion checks reject road points and all Sekolah X buildings & pro
   const layangB = worldToSU(layangSeg.bx, layangSeg.bz);
   assert.ok(Math.abs(layangA.u - LAYANG_U) < 1e-6 && Math.abs(layangB.u - LAYANG_U) < 1e-6, 'Jalan Layang must run along left half of widened NE side');
   assert.ok(layangA.s < OVERPASS_S && layangB.s > OVERPASS_S, 'Jalan Layang must bridge across Jalan Pembangunan');
-  assert.ok(LAYANG_S_DECK_N <= -300, 'NW end of Jalan Layang deck must extend straight to far map edge');
-  for (const sCheck of [62, 18, 0, -40, -150, -300]) {
+  assert.ok(LAYANG_S_DECK_N >= 55 && LAYANG_S_DECK_N <= 65, 'NW ramp must merge cleanly into elevated deck before Zebra 2');
+  const northRampPose = getJalanLayangPose(40, LAYANG_U, -1);
+  assert.ok(northRampPose.y > 1.0 && northRampPose.y < LAYANG_DECK_Y, 'North ramp in front of Sekolah X must slope smoothly upward');
+  assert.notEqual(northRampPose.pitchX, 0, 'North ramp must retain ramp pitch angle');
+  assert.ok(LAYANG_S_DECK_S >= 300, 'SE end of Jalan Layang deck must extend straight to far map edge');
+  for (const sCheck of [62, OVERPASS_S, 118, 180, 300]) {
     const pose = getJalanLayangPose(sCheck, LAYANG_U, -1);
-    assert.ok(pose.y >= LAYANG_DECK_Y, `Elevated NW deck at s=${sCheck} must remain full height`);
-    assert.equal(pose.pitchX, 0, `Elevated NW deck at s=${sCheck} must remain horizontal`);
+    assert.ok(pose.y >= LAYANG_DECK_Y, `Elevated SE deck at s=${sCheck} must remain full height`);
+    assert.equal(pose.pitchX, 0, `Elevated SE deck at s=${sCheck} must remain horizontal`);
   }
-  const southRampPose = getJalanLayangPose(118, LAYANG_U, -1);
-  assert.ok(southRampPose.y > 1.0 && southRampPose.y < LAYANG_DECK_Y, 'Opposite SE ramp must remain sloped');
-  assert.notEqual(southRampPose.pitchX, 0, 'Opposite SE ramp must retain ramp pitch angle');
-  assert.ok(getJalanLayangPose(OVERPASS_S, LAYANG_U, 1).y >= LAYANG_DECK_Y, 'NE flyover deck must be elevated over Jalan Pembangunan');
   assert.equal(getJalanLayangPose(OVERPASS_S, 14.2, 1).y, 0.03, 'Right-side Halte/Citra ground lane beside green median must stay flat');
   assert.equal(getJalanLayangPose(OVERPASS_S, -3.5, 1).y, 0.03, 'SW lanes beside center line must stay at ground level');
   assert.ok(WIDE_MEDIAN_U - (LAYANG_U + 3.7) >= 1.2, 'Green grass median at u=9.6 must sit cleanly clear of Jalan Layang deck');

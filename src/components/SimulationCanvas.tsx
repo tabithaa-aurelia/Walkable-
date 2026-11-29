@@ -12,6 +12,7 @@ import {
   createInitialPelicans,
   evaluateBollardSensor,
   findNearestCctv,
+  findNearestIdlePelicanButton,
   findNearestRvm,
   getJalanLayangPose,
   getLightingForTime,
@@ -23,8 +24,8 @@ import {
   HALTE_NE_U,
   HALTE_SW_S,
   HALTE_SW_U,
-  LAYANG_S_DECK_N,
-  LAYANG_S_RAMP_S1,
+  LAYANG_S_DECK_S,
+  LAYANG_S_RAMP_N0,
   NE_HALTE_BYPASS_U,
   NE_TACTILE_WIDE_U,
   purchaseTicket,
@@ -389,8 +390,8 @@ export function SimulationCanvas({
       scene.add(m);
     }
 
-    // Dedicated vehicles crossing the NE elevated Jalan Layang half (LAYANG_U = 4.5, both lanes -s straight along elevated NW deck)
-    const flyoverDespawnN = Math.max(LAYANG_S_DECK_N, -220);
+    // Dedicated vehicles crossing the NE elevated Jalan Layang half (LAYANG_U = 4.5, continuous SE deck & NW Sekolah X ramp)
+    const flyoverDespawnS = Math.min(LAYANG_S_DECK_S, 240);
     const flyoverVehicles: Array<{
       id: string;
       s: number;
@@ -401,7 +402,7 @@ export function SimulationCanvas({
     }> = [
       {
         id: 'flyover-car-1',
-        s: 62,
+        s: 42,
         u: 2.8,
         dirSign: -1,
         speed: 10.5,
@@ -409,7 +410,7 @@ export function SimulationCanvas({
       },
       {
         id: 'flyover-car-2',
-        s: 102,
+        s: 92,
         u: 6.2,
         dirSign: -1,
         speed: 10.0,
@@ -417,7 +418,7 @@ export function SimulationCanvas({
       },
       {
         id: 'flyover-car-3',
-        s: -18,
+        s: 148,
         u: 6.2,
         dirSign: -1,
         speed: 10.2,
@@ -425,7 +426,7 @@ export function SimulationCanvas({
       },
       {
         id: 'flyover-car-4',
-        s: -108,
+        s: 204,
         u: 2.8,
         dirSign: -1,
         speed: 10.4,
@@ -975,8 +976,9 @@ export function SimulationCanvas({
           }
           if (p.phase === 'crossing') anyCrossingActive = true;
 
-          // Update 3D Pelican visuals
+          // Update 3D Pelican visuals across ALL crosswalks on the map
           const vis = world.pelicans[p.id];
+          if (!vis) continue;
           const flash = Math.sin(now * 0.012) > 0;
           const amberOn = p.phase === 'warning' || (p.phase === 'idle' && timeOfDayRef.current === 'malam');
           vis.amberBeaconMats.forEach((m) => {
@@ -999,23 +1001,6 @@ export function SimulationCanvas({
           });
           vis.signEmissiveMat.emissiveIntensity =
             p.phase === 'warning' || timeOfDayRef.current === 'malam' ? 0.85 : 0.15;
-        }
-        const extraFlash = Math.sin(now * 0.008) > 0;
-        for (const ep of world.extraPelicans) {
-          ep.amberBeaconMats.forEach((m) => {
-            m.emissiveIntensity = extraFlash ? 2.1 : 0.45;
-          });
-          ep.pedRedMats.forEach((m) => {
-            m.emissiveIntensity = 1.3;
-          });
-          ep.pedGreenMats.forEach((m) => {
-            m.emissiveIntensity = 0.15;
-          });
-          ep.roadStudMats.forEach((m) => {
-            m.emissiveIntensity =
-              timeOfDayRef.current === 'malam' ? 1.85 : extraFlash ? 1.3 : 0.45;
-          });
-          ep.signEmissiveMat.emissiveIntensity = timeOfDayRef.current === 'malam' ? 0.85 : 0.25;
         }
         if (anyCrossingActive) {
           simState.pelicanChimeAccum += dt;
@@ -1075,11 +1060,11 @@ export function SimulationCanvas({
           vm.rotation.set(pose.pitchX, yaw, 0, 'YXZ');
         }
 
-        // Step & sync elevated Jalan Layang flyover vehicles continuing straight to NW edge
+        // Step & sync elevated Jalan Layang flyover vehicles along continuous SE deck & NW Sekolah X ramp
         for (const fv of flyoverVehicles) {
           fv.s += fv.dirSign * fv.speed * dt;
-          if (fv.s > LAYANG_S_RAMP_S1) fv.s = flyoverDespawnN;
-          if (fv.s < flyoverDespawnN) fv.s = LAYANG_S_RAMP_S1;
+          if (fv.s > flyoverDespawnS) fv.s = LAYANG_S_RAMP_N0;
+          if (fv.s < LAYANG_S_RAMP_N0) fv.s = flyoverDespawnS;
           const wp = suToWorld(fv.s, fv.u);
           const pose = getJalanLayangPose(fv.s, fv.u, fv.dirSign);
           fv.mesh.position.set(wp.x, pose.y, wp.z);
@@ -1369,8 +1354,8 @@ export function SimulationCanvas({
             if (_move.lengthSq() > 0) _move.normalize();
 
             const speed = ROLE_CONFIG[roleRef.current].moveSpeed;
-            const nextX = THREE.MathUtils.clamp(simState.playerX + _move.x * speed * dt, -65, 115);
-            const nextZ = THREE.MathUtils.clamp(simState.playerZ + _move.z * speed * dt, -65, 105);
+            const nextX = THREE.MathUtils.clamp(simState.playerX + _move.x * speed * dt, -95, 140);
+            const nextZ = THREE.MathUtils.clamp(simState.playerZ + _move.z * speed * dt, -85, 120);
 
             distMoved = Math.hypot(nextX - simState.playerX, nextZ - simState.playerZ);
             simState.playerX = nextX;
@@ -1398,7 +1383,10 @@ export function SimulationCanvas({
           // Jaywalking safety check
           if (simState.unsafeCrossCooldown > 0) simState.unsafeCrossCooldown -= dt;
           const nearActiveZebra = pelicans.some(
-            (p) => Math.abs(curSU.s - p.sCenter) < 3.6 && (p.phase === 'warning' || p.phase === 'crossing')
+            (p) =>
+              p.road === 'jalan_pendidikan' &&
+              Math.abs(curSU.s - p.sCenter) < 3.6 &&
+              (p.phase === 'warning' || p.phase === 'crossing')
           );
           if (onRoad && !nearActiveZebra && simState.unsafeCrossCooldown <= 0) {
             simState.unsafeCrossCooldown = 5.0;
@@ -1415,31 +1403,23 @@ export function SimulationCanvas({
           let bestPrompt: InteractablePrompt | null = null;
           let bestDist = Infinity;
 
-          // A. Pelican Crossing buttons (NE & SW poles at zebra 1 & 2)
-          for (const p of pelicans) {
-            if (p.phase !== 'idle') continue;
-            for (const sideU of [-8.15, 18.15]) {
-              const poleS =
-                p.id === 'zebra_2'
-                  ? sideU < 0
-                    ? p.sCenter - 2.7
-                    : p.sCenter + 2.7
-                  : p.sCenter - (sideU > 0 ? 1 : -1) * 2.45;
-              const dPole = Math.min(
-                Math.hypot(curSU.s - poleS, curSU.u - sideU),
-                Math.hypot(curSU.s - p.sCenter, curSU.u - sideU)
-              );
-              if (dPole < 3.6 && dPole < bestDist) {
-                bestDist = dPole;
-                bestPrompt = {
-                  id: `pelican-${p.id}`,
-                  kind: 'pelican',
-                  label: 'Tekan Tombol Smart Pelican Crossing',
-                  sublabel: 'Hentikan lalu lintas aman untuk menyeberang',
-                  targetId: p.id,
-                };
-              }
-            }
+          // A. Standardized proximity check across ALL registered Smart Pelican Crossing push-button poles on the map
+          const nearestPelicanBtn = findNearestIdlePelicanButton(
+            simState.playerX,
+            simState.playerZ,
+            world.pelicanButtons,
+            pelicans,
+            3.8
+          );
+          if (nearestPelicanBtn && nearestPelicanBtn.dist < bestDist) {
+            bestDist = nearestPelicanBtn.dist;
+            bestPrompt = {
+              id: `pelican-${nearestPelicanBtn.button.id}`,
+              kind: 'pelican',
+              label: 'Tekan Tombol Smart Pelican Crossing',
+              sublabel: 'Hentikan lalu lintas aman untuk menyeberang',
+              targetId: nearestPelicanBtn.pelican.id,
+            };
           }
 
           // B. Litter items & RVM

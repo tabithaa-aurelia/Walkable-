@@ -4,6 +4,7 @@ import type {
   LitterItem,
   McRole,
   OfficerDialogueReply,
+  PelicanButtonTarget,
   PelicanState,
   TicketInfo,
   TimeOfDay,
@@ -220,7 +221,7 @@ const nwCrossB = suToWorld(-88, -7.6);
 const swCrossA = suToWorld(-22, -320);
 const swCrossB = suToWorld(-22, -7.6);
 const northWedgeEdge = suToWorld(WIDEN_NE_INNER_U - 56 * Math.SQRT2, WIDEN_NE_INNER_U); // z = -56 at extended Jalan Pendidikan NE curb
-const northWedgeStart = { x: northWedgeEdge.x - 3.6, z: northWedgeEdge.z };
+const northWedgeStart = { x: northWedgeEdge.x - 5.0, z: northWedgeEdge.z };
 const northWedgeEnd = { x: CITRA_GROUP_X - 7.0, z: -56.0 };
 
 export const SECONDARY_ROAD_SEGMENTS: RoadSegmentSpec[] = [
@@ -238,19 +239,19 @@ export const SECONDARY_ROAD_SEGMENTS: RoadSegmentSpec[] = [
   // North wedge street north of Sekolah X connecting extended Jalan Pendidikan (NE curb) to Jalan Citra Bakti (west curb)
   { id: 'sec_north_wedge', ax: northWedgeStart.x, az: northWedgeStart.z, bx: northWedgeEnd.x, bz: northWedgeEnd.z, roadHalfWidth: 3.4, sidewalkWidth: 1.2 },
   // SE & SW southern neighborhood grid south of Jalan Pembangunan (tucked flush under Jalan Pendidikan diagonal curbs!)
-  { id: 'sec_south_ew_1_w', ax: -460, az: 98, bx: (98 + 3.8) - 7.6 * Math.SQRT2, bz: 98, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
-  { id: 'sec_south_ew_1_e', ax: (98 - 3.8) + WIDEN_NE_INNER_U * Math.SQRT2, az: 98, bx: 460, bz: 98, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
-  { id: 'sec_south_ew_2_w', ax: -460, az: 158, bx: (158 + 3.8) - 7.6 * Math.SQRT2, bz: 158, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
-  { id: 'sec_south_ew_2_e', ax: (158 - 3.8) + WIDEN_NE_INNER_U * Math.SQRT2, az: 158, bx: 460, bz: 158, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_south_ew_1_w', ax: -460, az: 98, bx: (98 + 5.4) - 7.6 * Math.SQRT2, bz: 98, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_south_ew_1_e', ax: (98 - 5.4) + WIDEN_NE_INNER_U * Math.SQRT2, az: 98, bx: 460, bz: 98, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_south_ew_2_w', ax: -460, az: 158, bx: (158 + 5.4) - 7.6 * Math.SQRT2, bz: 158, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
+  { id: 'sec_south_ew_2_e', ax: (158 - 5.4) + WIDEN_NE_INNER_U * Math.SQRT2, az: 158, bx: 460, bz: 158, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
   { id: 'sec_south_ns_w', ax: -62, az: JALAN_PEMBANGUNAN_Z + 7.0, bx: -62, bz: 460, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
   { id: 'sec_south_ns_e', ax: 122, az: JALAN_PEMBANGUNAN_Z + 7.0, bx: 122, bz: 460, roadHalfWidth: 3.6, sidewalkWidth: 1.4 },
 ];
 
 export const LAYANG_U = 4.5; // Overpass half between u=0 center line and the u=9.6 green grass median
-export const LAYANG_S_DECK_N = -ROAD_VISUAL_HALF_LEN;
-export const LAYANG_S_RAMP_N0 = LAYANG_S_DECK_N;
-export const LAYANG_S_DECK_S = 108.0;
-export const LAYANG_S_RAMP_S1 = 128.0;
+export const LAYANG_S_RAMP_N0 = 18.0;
+export const LAYANG_S_DECK_N = 62.0;
+export const LAYANG_S_DECK_S = ROAD_VISUAL_HALF_LEN;
+export const LAYANG_S_RAMP_S1 = LAYANG_S_DECK_S;
 export const LAYANG_DECK_Y = 6.67;
 
 const layangStart = suToWorld(LAYANG_S_RAMP_N0, LAYANG_U);
@@ -469,9 +470,32 @@ export function applyComfortDelta(current: number, delta: number, role: McRole):
 
 export function createInitialPelicans(): PelicanState[] {
   return [
-    { id: 'zebra_1', sCenter: ZEBRA_1_S, phase: 'idle', timer: 0, countdown: 0 },
-    { id: 'zebra_2', sCenter: ZEBRA_2_S, phase: 'idle', timer: 0, countdown: 0 },
+    { id: 'zebra_1', road: 'jalan_pendidikan', sCenter: ZEBRA_1_S, phase: 'idle', timer: 0, countdown: 0 },
+    { id: 'zebra_2', road: 'jalan_pendidikan', sCenter: ZEBRA_2_S, phase: 'idle', timer: 0, countdown: 0 },
+    { id: 'zebra_citra', road: 'jalan_citra_bakti', sCenter: 0, phase: 'idle', timer: 0, countdown: 0 },
+    { id: 'zebra_pemb_w', road: 'jalan_pembangunan', sCenter: 0, phase: 'idle', timer: 0, countdown: 0 },
+    { id: 'zebra_pemb_e', road: 'jalan_pembangunan', sCenter: 0, phase: 'idle', timer: 0, countdown: 0 },
   ];
+}
+
+export function findNearestIdlePelicanButton(
+  playerX: number,
+  playerZ: number,
+  buttons: PelicanButtonTarget[],
+  pelicans: PelicanState[],
+  maxDist = 3.8
+): { button: PelicanButtonTarget; pelican: PelicanState; dist: number } | null {
+  const byId = new Map(pelicans.map((p) => [p.id, p]));
+  let best: { button: PelicanButtonTarget; pelican: PelicanState; dist: number } | null = null;
+  for (const btn of buttons) {
+    const pelican = byId.get(btn.pelicanId);
+    if (!pelican || pelican.phase !== 'idle') continue;
+    const dist = Math.hypot(playerX - btn.x, playerZ - btn.z);
+    if (dist <= maxDist && (!best || dist < best.dist)) {
+      best = { button: btn, pelican, dist };
+    }
+  }
+  return best;
 }
 
 export function triggerPelican(pelican: PelicanState): boolean {
@@ -546,6 +570,7 @@ export function computeVehicleTargetSpeed(
   let forceStopAtLine: number | null = null;
 
   for (const p of pelicans) {
+    if (p.road && p.road !== 'jalan_pendidikan') continue;
     if (!isPelicanStoppingTraffic(p)) continue;
     const stopLineS = getStopLineS(p.sCenter, dirSign);
     // Positive distance from vehicle front bumper (~1.8m) to stop line in travel direction

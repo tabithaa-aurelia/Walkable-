@@ -6,8 +6,8 @@ import {
   HALTE_SW_S,
   HALTE_SW_U,
   JALAN_PEMBANGUNAN_Z,
+  LAYANG_S_DECK_S,
   LAYANG_S_RAMP_N0,
-  LAYANG_S_RAMP_S1,
   LAYANG_U,
   RVM_S,
   RVM_U,
@@ -71,8 +71,8 @@ export function MinimapRadar({ hud }: MinimapRadarProps) {
   const citraEnd = toRadar(citraEndW.x, citraEndW.z);
 
   const pembY = toRadar(0, JALAN_PEMBANGUNAN_Z).rz;
-  const layangNW = suToWorld(Math.max(LAYANG_S_RAMP_N0, -106), LAYANG_U);
-  const layangSE = suToWorld(LAYANG_S_RAMP_S1, LAYANG_U);
+  const layangNW = suToWorld(LAYANG_S_RAMP_N0, LAYANG_U);
+  const layangSE = suToWorld(Math.min(LAYANG_S_DECK_S, 180), LAYANG_U);
   const layangA = toRadar(layangNW.x, layangNW.z);
   const layangB = toRadar(layangSE.x, layangSE.z);
 

@@ -77,7 +77,7 @@ import {
   createTotemCanvasUpdater,
   createWarningSignTexture,
 } from './textures';
-import type { McRole, NpcKind } from './types';
+import type { McRole, NpcKind, PelicanButtonTarget, PelicanId } from './types';
 
 export interface CharacterHandles {
   group: THREE.Group;
@@ -175,8 +175,9 @@ export interface WorldHandles {
   worldGroup: THREE.Group;
   jalanGroup: THREE.Group;
   haltes: Record<'halte_ne' | 'halte_sw', HalteHandles>;
-  pelicans: Record<'zebra_1' | 'zebra_2', PelicanHandles>;
+  pelicans: Record<PelicanId, PelicanHandles>;
   extraPelicans: PelicanHandles[];
+  pelicanButtons: PelicanButtonTarget[];
   bollards: Record<string, BollardVisualHandles>;
   streetLightLampMat: THREE.MeshStandardMaterial;
   streetPointLights: THREE.PointLight[];
@@ -1659,15 +1660,13 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   addWarningPad(10.05, ZEBRA_2_S, 0.192);
 
   // 4. Zebra Crossings & Smart Pelican Crossings (reusable helper for Jalan Pendidikan, Jalan Pembangunan & Jalan Citra Bakti)
-  const pelicans: Record<'zebra_1' | 'zebra_2', PelicanHandles> = {} as Record<
-    'zebra_1' | 'zebra_2',
-    PelicanHandles
-  >;
+  const pelicans: Record<PelicanId, PelicanHandles> = {} as Record<PelicanId, PelicanHandles>;
   const extraPelicans: PelicanHandles[] = [];
+  const registeredPelicanButtons: Array<{ id: string; pelicanId: PelicanId; pushMesh: THREE.Object3D }> = [];
 
   const createRoadPelican = (
     parent: THREE.Object3D,
-    id: string,
+    id: PelicanId,
     zCenter: number,
     roadHalfW: number,
     poleLatOffset: number,
@@ -1834,6 +1833,11 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
       pushDisc.rotation.z = Math.PI / 2;
       pushDisc.position.set(-0.26, 1.06, 0);
       poleGrp.add(pushDisc);
+      registeredPelicanButtons.push({
+        id: `${id}-pole-${side > 0 ? 'pos' : 'neg'}`,
+        pelicanId: id,
+        pushMesh: pushDisc,
+      });
 
       parent.add(poleGrp);
     }
@@ -1850,7 +1854,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
 
   // Dedicated widened-corridor Zebra + Smart Pelican builder for Jalan Pendidikan (SW u in [-7.6,-0.2] & NE u in [+0.2,+17.6])
   const createWidenedPendPelican = (
-    id: string,
+    id: PelicanId,
     sCenter: number,
     opts?: {
       withPavedMedian?: boolean;
@@ -2000,6 +2004,11 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
       pushDisc.rotation.z = Math.PI / 2;
       pushDisc.position.set(-0.26, 1.06, 0);
       poleGrp.add(pushDisc);
+      registeredPelicanButtons.push({
+        id: `${id}-pole-${side > 0 ? 'pos' : 'neg'}`,
+        pelicanId: id,
+        pushMesh: pushDisc,
+      });
 
       jalanGroup.add(poleGrp);
     }
@@ -3341,7 +3350,9 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     }
   }
   // Upgraded Zebra + Pelican Crossing across Jalan Citra Bakti near Jalan Pendidikan T-junction
-  extraPelicans.push(createRoadPelican(citraGroup, 'zebra_citra', citraZebraZ, 7.0, 7.65, 9.2, false));
+  const citraPelican = createRoadPelican(citraGroup, 'zebra_citra', citraZebraZ, 7.0, 7.65, 9.2, false);
+  pelicans.zebra_citra = citraPelican;
+  extraPelicans.push(citraPelican);
   buildRvmStation(citraGroup, 11.0, 0.18, -82, -Math.PI / 2);
   buildRvmStation(citraGroup, 11.0, 0.18, -55, -Math.PI / 2);
   buildDecorativeCctv(citraGroup, 11.3, 0.18, -74, -Math.PI / 2);
@@ -3412,14 +3423,17 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   pembangunanGroup.add(pembDashInst);
 
   // Upgraded Zebra Crossings across Jalan Pembangunan on BOTH sides of the widened intersection (full Pelican poles, LED studs, tactile leads)
-  extraPelicans.push(
-    createRoadPelican(pembangunanGroup, 'zebra_pemb_w', pembZebraWestX, 7.0, 7.8, 9.3, false, {
-      posHalfW: pembWestNorthCurbLx,
-      posPoleOffset: pembWestNorthCurbLx + 0.8,
-      posTactileOffset: pembWestNorthCurbLx + 2.3,
-    })
-  );
-  extraPelicans.push(createRoadPelican(pembangunanGroup, 'zebra_pemb_e', pembZebraEastX, 7.0, 7.8, 9.3, false));
+  const pembWestPelican = createRoadPelican(pembangunanGroup, 'zebra_pemb_w', pembZebraWestX, 7.0, 7.8, 9.3, false, {
+    posHalfW: pembWestNorthCurbLx,
+    posPoleOffset: pembWestNorthCurbLx + 0.8,
+    posTactileOffset: pembWestNorthCurbLx + 2.3,
+  });
+  pelicans.zebra_pemb_w = pembWestPelican;
+  extraPelicans.push(pembWestPelican);
+
+  const pembEastPelican = createRoadPelican(pembangunanGroup, 'zebra_pemb_e', pembZebraEastX, 7.0, 7.8, 9.3, false);
+  pelicans.zebra_pemb_e = pembEastPelican;
+  extraPelicans.push(pembEastPelican);
 
   // Secondary road driveway cuts along Jalan Pembangunan north (pSide=+1) & south (pSide=-1) sidewalks
   const pembSideRoadCuts: Record<'n' | 's', Array<[number, number]>> = {
@@ -3636,7 +3650,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   hazardTex.anisotropy = Math.min(4, maxAniso);
   const hazardEndMat = track(new THREE.MeshStandardMaterial({ map: hazardTex, roughness: 0.45 }));
 
-  const deckLen = LAYANG_S_DECK_S - LAYANG_S_DECK_N; // Flat elevated span from NW edge (-480) to SE deck end (108)
+  const deckLen = LAYANG_S_DECK_S - LAYANG_S_DECK_N; // Flat elevated span from NW deck start (62) continuously to far SE map edge (480)
   const deckCenterS = (LAYANG_S_DECK_N + LAYANG_S_DECK_S) / 2;
   const deckWidth = 7.4; // u in [0.8, 8.2] directly beside green median
 
@@ -3684,9 +3698,11 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   }
 
   // Sleek hammerhead piers centered under flyover, strictly clear of Jalan Pembangunan (z in [53, 67]),
-  // Zebra 2 (s = 68.5), and Zebra 1 (s = -4.5, stop line s = 0)
-  const pierPositions: number[] = [LAYANG_S_DECK_S, 62.0, 28.0];
-  for (let ps = -16.0; ps >= LAYANG_S_DECK_N + 14; ps -= 34) {
+  // Zebra 2 (s = 68.5), and southern neighborhood street crossings (z = 98, 158)
+  const pierPositions: number[] = [LAYANG_S_DECK_N, 108.0];
+  for (let ps = 134.0; ps <= LAYANG_S_DECK_S - 10; ps += 34) {
+    const wz = (ps - LAYANG_U) * Math.SQRT1_2;
+    if (Math.abs(wz - 98.0) < 5.0 || Math.abs(wz - 158.0) < 5.0) continue;
     pierPositions.push(ps);
   }
   const pierGeo = track(new THREE.CylinderGeometry(0.7, 0.85, 5.9, 14));
@@ -3703,9 +3719,9 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     overpassGrp.add(crossCap);
   }
 
-  // Smooth sloping South ramp (s=108..128) only — NW end stays flat and elevated to the map edge
+  // Smooth ascending North ramp in front of Sekolah X (s=18..62) only — SE end stays flat and elevated to the map edge
   const rampSpecs: Array<{ sLow: number; sHigh: number; dir: 1 | -1 }> = [
-    { sLow: LAYANG_S_DECK_S, sHigh: LAYANG_S_RAMP_S1, dir: -1 },
+    { sLow: LAYANG_S_RAMP_N0, sHigh: LAYANG_S_DECK_N, dir: 1 },
   ];
   const rampSlabHalf = 0.24;
   for (const rs of rampSpecs) {
@@ -3753,7 +3769,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
       rParapet.position.set(sx, rampSlabHalf + 0.38, 0);
       rampSub.add(rParapet);
 
-      // Black-and-yellow striped hazard end pillar at South ramp mouth (s = 128.0)
+      // Black-and-yellow striped hazard end pillar at North ramp mouth (s = 18.0)
       const hazardCap = new THREE.Mesh(track(new THREE.BoxGeometry(0.42, 0.88, 0.84)), hazardEndMat);
       hazardCap.position.set(sx, rampSlabHalf + 0.41, lowEndZ);
       rampSub.add(hazardCap);
@@ -3967,6 +3983,18 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     lamp.bulbMesh.getWorldPosition(lamp.worldBulbPos);
   }
 
+  const pelicanButtons: PelicanButtonTarget[] = [];
+  const _pelicanBtnWorldPos = new THREE.Vector3();
+  for (const rb of registeredPelicanButtons) {
+    rb.pushMesh.getWorldPosition(_pelicanBtnWorldPos);
+    pelicanButtons.push({
+      id: rb.id,
+      pelicanId: rb.pelicanId,
+      x: _pelicanBtnWorldPos.x,
+      z: _pelicanBtnWorldPos.z,
+    });
+  }
+
   for (const tile of piezoTiles) {
     tile.mesh.getWorldPosition(tile.worldPos);
     tile.mesh.matrixWorld.extractBasis(_basisX, _basisY, _basisZ);
@@ -4082,6 +4110,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     haltes,
     pelicans,
     extraPelicans,
+    pelicanButtons,
     bollards,
     streetLightLampMat,
     streetPointLights,
