@@ -46,6 +46,7 @@ export default function App() {
     bollardAlarmActive: false,
     activeFines: [],
     notifications: [],
+    tactileGuidanceBanner: null,
     muted: false,
     lastTripSummary: null,
   }));

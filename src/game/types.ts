@@ -176,6 +176,10 @@ export interface HudSnapshot {
   bollardAlarmActive: boolean;
   activeFines: ActiveFineBadge[];
   notifications: TechNotification[];
+  tactileGuidanceBanner?: {
+    text: string;
+    zone: 'crosswalk' | 'halte' | 'sidewalk';
+  } | null;
   muted: boolean;
   lastTripSummary: {
     corridor: string;

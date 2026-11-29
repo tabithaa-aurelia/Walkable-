@@ -79,6 +79,7 @@ import {
   buildVehicleMesh,
   type CharacterHandles,
   type PiezoTileVisual,
+  type SmartTactileNode,
   type StreetLampVisual,
 } from '../game/worldBuilder';
 
@@ -325,7 +326,34 @@ export function SimulationCanvas({
       cctvRoundRobin: 0,
       hudEmitAccum: 0,
       titleOrbitAngle: 0.4,
+      activeSmartWaves: [] as Array<{
+        chainId: string;
+        nextSeqIndex: number;
+        dir: 1 | -1;
+        remainingSteps: number;
+        stepTimer: number;
+        stepOffset: number;
+      }>,
+      playerPrevTactileId: -1,
+      tactileChimeCooldown: 0,
+      hasSteppedSmartTactile: false,
+      tactileBannerTimer: 0,
+      tactileBannerText: '',
+      tactileBannerZone: 'sidewalk' as 'crosswalk' | 'halte' | 'sidewalk',
     };
+
+    const smartChainMap = new Map<string, SmartTactileNode[]>();
+    for (const stNode of world.smartTactileNodes) {
+      let arr = smartChainMap.get(stNode.chainId);
+      if (!arr) {
+        arr = [];
+        smartChainMap.set(stNode.chainId, arr);
+      }
+      arr.push(stNode);
+    }
+    for (const arr of smartChainMap.values()) {
+      arr.sort((a, b) => a.seqIndex - b.seqIndex);
+    }
 
     const pushNotification = (title: string, detail: string, tone: 'positive' | 'warning' | 'info') => {
       simState.notifications = [
@@ -771,6 +799,13 @@ export function SimulationCanvas({
         bollardAlarmActive: bollards.some((b) => b.alarmTimer > 0),
         activeFines,
         notifications: simState.notifications,
+        tactileGuidanceBanner:
+          simState.tactileBannerTimer > 0
+            ? {
+                text: simState.tactileBannerText,
+                zone: simState.tactileBannerZone,
+              }
+            : null,
         muted: soundEngine.muted,
         lastTripSummary: simState.lastTripSummary,
       });
@@ -778,8 +813,72 @@ export function SimulationCanvas({
 
     emitHud();
 
-    // Piezo tile helper state
+    // Piezo tile & Smart Tactile Guiding Block helper state
     let prevPlayerTileIdx = -1;
+    const npcPrevPositions = new Map<string, { x: number; z: number }>();
+    const findNearestSmartTactileNode = (wx: number, wz: number, maxDist = 0.92): SmartTactileNode | null => {
+      let best: SmartTactileNode | null = null;
+      let bestD2 = maxDist * maxDist;
+      for (const n of world.smartTactileNodes) {
+        const dx = wx - n.worldPos.x;
+        const dz = wz - n.worldPos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = n;
+        }
+      }
+      return best;
+    };
+    const triggerSmartTactileStep = (
+      node: SmartTactileNode,
+      moveDx: number,
+      moveDz: number,
+      isPlayer: boolean
+    ) => {
+      node.activation = 1.0;
+      const moveLenSq = moveDx * moveDx + moveDz * moveDz;
+      const dirDot =
+        moveLenSq > 1e-5
+          ? moveDx * node.dirVec.x + moveDz * node.dirVec.z
+          : isPlayer
+            ? Math.sin(simState.playerYaw) * node.dirVec.x + Math.cos(simState.playerYaw) * node.dirVec.z
+            : 1;
+      const dir: 1 | -1 = dirDot >= 0 ? 1 : -1;
+
+      if (node.cooldown <= 0 || (isPlayer && node.id !== simState.playerPrevTactileId)) {
+        node.cooldown = isPlayer ? 0.26 : 0.45;
+        if (simState.activeSmartWaves.length < 24) {
+          simState.activeSmartWaves.push({
+            chainId: node.chainId,
+            nextSeqIndex: node.seqIndex + dir,
+            dir,
+            remainingSteps: 5,
+            stepTimer: 0.04,
+            stepOffset: 1,
+          });
+        }
+      }
+
+      if (isPlayer) {
+        const isFirstTouch = !simState.hasSteppedSmartTactile;
+        if (isFirstTouch) {
+          simState.hasSteppedSmartTactile = true;
+        }
+        if (isFirstTouch || (node.isJunction && simState.tactileChimeCooldown <= 0)) {
+          soundEngine.playTactileGuidanceChime(node.isJunction);
+          simState.tactileChimeCooldown = 6.5;
+          simState.tactileBannerTimer = 4.2;
+          simState.tactileBannerZone = node.zoneLabel;
+          simState.tactileBannerText =
+            node.zoneLabel === 'crosswalk'
+              ? 'Smart Guiding Block: LED & Audio Guidance Active (Crosswalk)'
+              : node.zoneLabel === 'halte'
+                ? 'Smart Guiding Block: LED & Audio Guidance Active (Halte)'
+                : 'Smart Guiding Block: LED & Audio Guidance Active';
+        }
+      }
+    };
     const isPointOnPiezoTile = (tile: PiezoTileVisual, px: number, pz: number): boolean => {
       const dx = px - tile.worldPos.x;
       const dz = pz - tile.worldPos.z;
@@ -958,10 +1057,18 @@ export function SimulationCanvas({
       world.vehicleHeadBeamMat.opacity =
         timeOfDayRef.current === 'malam' ? 0.58 : timeOfDayRef.current === 'sore' ? 0.22 : 0.0;
       busHeadLight.intensity = lightPreset.streetLightsOn ? 22 : 0;
+      const isMalam = timeOfDayRef.current === 'malam';
+      const isSore = timeOfDayRef.current === 'sore';
       const tactileEmissive =
-        roleRef.current === 'tunanetra' || timeOfDayRef.current === 'malam' ? 0.72 : 0.14;
+        roleRef.current === 'tunanetra' || isMalam ? 0.72 : isSore ? 0.34 : 0.16;
       world.tactileGuideMat.emissiveIntensity = tactileEmissive;
-      world.tactileDotsMat.emissiveIntensity = tactileEmissive + 0.04;
+      world.tactileDotsMat.emissiveIntensity = tactileEmissive + 0.06;
+      world.smartTactileLedMat.emissiveIntensity = isMalam
+        ? 1.85
+        : isSore || roleRef.current === 'tunanetra'
+          ? 1.3
+          : 0.85;
+      world.smartTactilePillarMat.emissiveIntensity = isMalam ? 1.15 : isSore ? 0.85 : 0.5;
       Object.values(world.haltes).forEach((h) => {
         h.roofLedMat.emissiveIntensity = lightPreset.streetLightsOn ? 2.0 : 0.35;
       });
@@ -1354,10 +1461,12 @@ export function SimulationCanvas({
             if (_move.lengthSq() > 0) _move.normalize();
 
             const speed = ROLE_CONFIG[roleRef.current].moveSpeed;
-            const nextX = THREE.MathUtils.clamp(simState.playerX + _move.x * speed * dt, -95, 140);
-            const nextZ = THREE.MathUtils.clamp(simState.playerZ + _move.z * speed * dt, -85, 120);
+            const prevPlayerX = simState.playerX;
+            const prevPlayerZ = simState.playerZ;
+            const nextX = THREE.MathUtils.clamp(prevPlayerX + _move.x * speed * dt, -95, 140);
+            const nextZ = THREE.MathUtils.clamp(prevPlayerZ + _move.z * speed * dt, -85, 120);
 
-            distMoved = Math.hypot(nextX - simState.playerX, nextZ - simState.playerZ);
+            distMoved = Math.hypot(nextX - prevPlayerX, nextZ - prevPlayerZ);
             simState.playerX = nextX;
             simState.playerZ = nextZ;
             simState.playerYaw = Math.atan2(_move.x, _move.z);
@@ -1376,9 +1485,22 @@ export function SimulationCanvas({
             Math.abs(curSU.s - ZEBRA_2_S) > 2.6;
           const onRoad = curSU.u > -7.3 && curSU.u < neRoadMaxU && !onWideMedian;
           const surfaceY = onRoad ? 0.04 : 0.19;
+          const pMoveDx = simState.playerX - playerChar.group.position.x;
+          const pMoveDz = simState.playerZ - playerChar.group.position.z;
           playerChar.group.position.set(simState.playerX, surfaceY, simState.playerZ);
           playerChar.group.rotation.y = simState.playerYaw;
           animatePlayerMesh(playerChar, distMoved);
+
+          // Check player stepping on Smart Tactile Guiding Block
+          const steppedPlayerNode = !onRoad
+            ? findNearestSmartTactileNode(simState.playerX, simState.playerZ, 0.92)
+            : null;
+          if (steppedPlayerNode) {
+            triggerSmartTactileStep(steppedPlayerNode, pMoveDx, pMoveDz, true);
+            simState.playerPrevTactileId = steppedPlayerNode.id;
+          } else {
+            simState.playerPrevTactileId = -1;
+          }
 
           // Jaywalking safety check
           if (simState.unsafeCrossCooldown > 0) simState.unsafeCrossCooldown -= dt;
@@ -1667,6 +1789,100 @@ export function SimulationCanvas({
             orb.group.scale.setScalar(Math.max(0.05, pulseScale));
             orb.coreMat.opacity = 0.95 * fadeOut;
             orb.auraMat.opacity = 0.65 * fadeOut;
+          }
+        }
+
+        // 8. Smart Tactile Guiding Blocks: Pressure Detection + Sequential Forward LED Wave + Dynamic Glow Pool
+        if (simState.tactileChimeCooldown > 0) {
+          simState.tactileChimeCooldown = Math.max(0, simState.tactileChimeCooldown - dt);
+        }
+        if (simState.tactileBannerTimer > 0) {
+          simState.tactileBannerTimer = Math.max(0, simState.tactileBannerTimer - dt);
+        }
+
+        for (const node of world.smartTactileNodes) {
+          if (node.cooldown > 0) node.cooldown = Math.max(0, node.cooldown - dt);
+          if (node.activation > 0) node.activation = Math.max(0, node.activation - dt * 1.15);
+        }
+
+        for (const npc of npcs) {
+          if (npc.mode !== 'sidewalk' && npc.mode !== 'waiting_halte') continue;
+          const np = npc.handles.group.position;
+          const prevPos = npcPrevPositions.get(npc.id);
+          const nDx = prevPos ? np.x - prevPos.x : 0;
+          const nDz = prevPos ? np.z - prevPos.z : 0;
+          npcPrevPositions.set(npc.id, { x: np.x, z: np.z });
+          if (Math.hypot(nDx, nDz) > 0.002) {
+            const npcNode = findNearestSmartTactileNode(np.x, np.z, 0.85);
+            if (npcNode) {
+              triggerSmartTactileStep(npcNode, nDx, nDz, false);
+            }
+          }
+        }
+
+        for (let wi = simState.activeSmartWaves.length - 1; wi >= 0; wi--) {
+          const wave = simState.activeSmartWaves[wi];
+          wave.stepTimer -= dt;
+          while (wave.stepTimer <= 0 && wave.remainingSteps > 0) {
+            wave.stepTimer += 0.075;
+            const chain = smartChainMap.get(wave.chainId);
+            const target = chain?.[wave.nextSeqIndex];
+            if (target) {
+              target.activation = Math.max(target.activation, Math.max(0.35, 0.96 - wave.stepOffset * 0.1));
+              wave.nextSeqIndex += wave.dir;
+              wave.stepOffset += 1;
+              wave.remainingSteps -= 1;
+            } else {
+              wave.remainingSteps = 0;
+            }
+          }
+          if (wave.remainingSteps <= 0) {
+            simState.activeSmartWaves.splice(wi, 1);
+          }
+        }
+
+        const activeNodes: SmartTactileNode[] = [];
+        for (const node of world.smartTactileNodes) {
+          if (node.activation > 0.03) {
+            activeNodes.push(node);
+          }
+        }
+        if (activeNodes.length > world.smartTactileGlowSlots.length) {
+          activeNodes.sort((a, b) => b.activation - a.activation);
+        }
+
+        for (let si = 0; si < world.smartTactileGlowSlots.length; si++) {
+          const slot = world.smartTactileGlowSlots[si];
+          const node = activeNodes[si];
+          if (!node) {
+            slot.group.visible = false;
+            continue;
+          }
+          slot.group.visible = true;
+          slot.group.position.copy(node.worldPos);
+          slot.group.rotation.y = Math.atan2(node.dirVec.x, node.dirVec.z);
+          slot.group.scale.set(node.tileWidth / 0.58, 1, node.tileLen / 1.24);
+          slot.ledMat.emissiveIntensity = 0.8 + node.activation * (isMalam ? 4.2 : 3.2);
+          slot.haloMat.opacity = node.activation * (isMalam ? 0.42 : 0.24);
+        }
+
+        let playerLightNode: SmartTactileNode | null = null;
+        if (simState.playerPrevTactileId !== -1) {
+          playerLightNode = world.smartTactileNodes[simState.playerPrevTactileId] ?? null;
+        }
+        const lightNodeA = playerLightNode ?? activeNodes[0] ?? null;
+        const lightNodeB =
+          activeNodes.find((n) => n !== lightNodeA && Math.hypot(n.worldPos.x - (lightNodeA?.worldPos.x ?? 0), n.worldPos.z - (lightNodeA?.worldPos.z ?? 0)) > 2.2) ??
+          activeNodes[1] ??
+          null;
+        for (const [li, targetNode] of [lightNodeA, lightNodeB].entries()) {
+          const stLight = world.smartTactileLights[li];
+          if (!stLight) continue;
+          if (targetNode && targetNode.activation > 0.05) {
+            stLight.position.set(targetNode.worldPos.x, targetNode.worldPos.y + 0.55, targetNode.worldPos.z);
+            stLight.intensity = targetNode.activation * (isMalam ? 6.5 : 3.2);
+          } else {
+            stLight.intensity = 0;
           }
         }
       }

@@ -138,6 +138,14 @@ class SoundEngine {
     }
   }
 
+  public playTactileGuidanceChime(isJunction = false): void {
+    this.playTone(783.99, 0.09, 'sine', 0.04, 0);
+    this.playTone(1046.5, 0.14, 'sine', 0.045, 0.08);
+    if (isJunction) {
+      this.playTone(1318.51, 0.13, 'sine', 0.035, 0.16);
+    }
+  }
+
   public playHazardAlert(): void {
     this.playTone(220, 0.22, 'sawtooth', 0.05, 0);
   }

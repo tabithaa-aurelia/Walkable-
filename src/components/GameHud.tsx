@@ -134,6 +134,16 @@ export function GameHud({
             </div>
           )}
 
+          {hud.tactileGuidanceBanner && (
+            <div
+              data-testid="smart-tactile-banner"
+              className="rounded-lg border border-amber-400/75 bg-slate-950/92 px-3.5 py-1.5 text-xs font-semibold text-amber-200 shadow-md"
+              role="status"
+            >
+              {hud.tactileGuidanceBanner.text}
+            </div>
+          )}
+
           {latestNotif && (
             <div
               className={`rounded-xl border px-3.5 py-2 text-xs shadow-lg ${

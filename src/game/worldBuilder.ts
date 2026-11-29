@@ -68,6 +68,7 @@ import {
   createPsdSignTexture,
   createSchoolCourtTexture,
   createSchoolGateSignTexture,
+  createSmartTactilePillarTexture,
   createSolarPavingTexture,
   createSpeedSignTexture,
   createSteelGratingTexture,
@@ -138,6 +139,26 @@ export interface PiezoTileVisual {
   glow: number;
 }
 
+export interface SmartTactileNode {
+  id: number;
+  chainId: string;
+  seqIndex: number;
+  worldPos: THREE.Vector3;
+  dirVec: THREE.Vector3;
+  tileLen: number;
+  tileWidth: number;
+  isJunction: boolean;
+  zoneLabel: 'crosswalk' | 'halte' | 'sidewalk';
+  activation: number;
+  cooldown: number;
+}
+
+export interface SmartTactileGlowSlot {
+  group: THREE.Group;
+  ledMat: THREE.MeshStandardMaterial;
+  haloMat: THREE.MeshBasicMaterial;
+}
+
 export interface StreetLampVisual {
   pole: THREE.Group;
   bulbMesh: THREE.Mesh;
@@ -182,6 +203,11 @@ export interface WorldHandles {
   streetLightLampMat: THREE.MeshStandardMaterial;
   streetPointLights: THREE.PointLight[];
   piezoTiles: PiezoTileVisual[];
+  smartTactileNodes: SmartTactileNode[];
+  smartTactileLedMat: THREE.MeshStandardMaterial;
+  smartTactileGlowSlots: SmartTactileGlowSlot[];
+  smartTactileLights: THREE.PointLight[];
+  smartTactilePillarMat: THREE.MeshStandardMaterial;
   streetLamps: StreetLampVisual[];
   energyPulses: EnergyPulseVisual[];
   energyBoostLights: THREE.PointLight[];
@@ -742,6 +768,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   const tactileTex = track(createTactileGuidingTexture(maxAniso, 1, 64));
   const tactileShortTex = track(createTactileGuidingTexture(maxAniso, 1, 4));
   const tactileDotsTex = track(createTactileDotsTexture(maxAniso, 1, 1));
+  const smartTactilePillarTex = track(createSmartTactilePillarTexture(maxAniso));
   const gratingTex = track(createSteelGratingTexture(maxAniso, 1, 76));
   const schoolSignTex = track(createSchoolGateSignTexture(maxAniso));
   const halteSignTex = track(createHalteSignTexture(maxAniso, 'HALTE SEKOLAH X'));
@@ -812,27 +839,60 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: tactileTex,
-      roughness: 0.55,
+      roughness: 0.52,
       emissive: 0xfacc15,
-      emissiveIntensity: 0.15,
+      emissiveIntensity: 0.16,
     })
   );
   const tactileBranchMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: tactileShortTex,
-      roughness: 0.55,
+      roughness: 0.52,
       emissive: 0xfacc15,
-      emissiveIntensity: 0.15,
+      emissiveIntensity: 0.16,
     })
   );
   const tactileDotsMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: tactileDotsTex,
-      roughness: 0.55,
+      roughness: 0.52,
       emissive: 0xfacc15,
-      emissiveIntensity: 0.18,
+      emissiveIntensity: 0.2,
+    })
+  );
+  const smartTactileLedMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xfef9c3,
+      emissive: 0xfbbf24,
+      emissiveIntensity: 0.95,
+      roughness: 0.18,
+      metalness: 0.08,
+    })
+  );
+  const smartTactilePillarMat = track(
+    new THREE.MeshStandardMaterial({
+      map: smartTactilePillarTex,
+      emissiveMap: smartTactilePillarTex,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.5,
+      roughness: 0.25,
+      metalness: 0.12,
+    })
+  );
+  const pillarStainlessMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xdbe4ee,
+      metalness: 0.85,
+      roughness: 0.22,
+    })
+  );
+  const pillarBodyMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      metalness: 0.45,
+      roughness: 0.4,
     })
   );
   const gratingMat = track(
@@ -854,6 +914,139 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
 
   const piezoTiles: PiezoTileVisual[] = [];
   const streetLamps: StreetLampVisual[] = [];
+  const smartTactileNodes: SmartTactileNode[] = [];
+  const pendingSmartTactileBars: Array<{
+    parent: THREE.Object3D;
+    localPos: THREE.Vector3;
+    yaw: number;
+    len: number;
+  }> = [];
+  const pendingSmartTactileNodes: Array<{
+    parent: THREE.Object3D;
+    localPos: THREE.Vector3;
+    localDir: THREE.Vector3;
+    tileLen: number;
+    tileWidth: number;
+    chainId: string;
+    seqIndex: number;
+    zoneLabel: 'crosswalk' | 'halte' | 'sidewalk';
+  }> = [];
+
+  const registerSmartTactileStrip = (
+    parent: THREE.Object3D,
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    width: number,
+    yPos: number,
+    mat: THREE.Material,
+    chainId: string,
+    zoneLabel: 'crosswalk' | 'halte' | 'sidewalk' = 'sidewalk',
+    registerNodes = true
+  ) => {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.25) return;
+    const yaw = Math.atan2(dx, dz);
+    const mesh = new THREE.Mesh(track(new THREE.BoxGeometry(width, 0.02, len)), mat);
+    mesh.position.set((ax + bx) / 2, yPos, (az + bz) / 2);
+    mesh.rotation.y = yaw;
+    parent.add(mesh);
+
+    const dirX = dx / len;
+    const dirZ = dz / len;
+    const rightX = dirZ;
+    const rightZ = -dirX;
+    const railOffset = Math.max(0.18, width * 0.5 - 0.045);
+
+    const segStep = 1.4;
+    const count = Math.max(1, Math.round(len / segStep));
+    const stepLen = len / count;
+    const barLen = Math.max(0.22, stepLen - 0.18);
+    const barY = yPos + 0.011;
+
+    for (let i = 0; i < count; i++) {
+      const dist = (i + 0.5) * stepLen;
+      const cx = ax + dirX * dist;
+      const cz = az + dirZ * dist;
+      for (const sideSign of [-1, 1] as const) {
+        pendingSmartTactileBars.push({
+          parent,
+          localPos: new THREE.Vector3(cx + rightX * railOffset * sideSign, barY, cz + rightZ * railOffset * sideSign),
+          yaw,
+          len: barLen,
+        });
+      }
+      if (registerNodes && Math.abs(cx) < 260 && Math.abs(cz) < 260) {
+        pendingSmartTactileNodes.push({
+          parent,
+          localPos: new THREE.Vector3(cx, yPos + 0.01, cz),
+          localDir: new THREE.Vector3(dirX, 0, dirZ),
+          tileLen: stepLen,
+          tileWidth: width,
+          chainId,
+          seqIndex: i,
+          zoneLabel,
+        });
+      }
+    }
+  };
+
+  const buildSmartTactilePillar = (
+    parent: THREE.Object3D,
+    x: number,
+    y: number,
+    z: number,
+    rotY: number
+  ) => {
+    const pGrp = new THREE.Group();
+    pGrp.position.set(x, y, z);
+    pGrp.rotation.y = rotY;
+
+    // 1. Brushed stainless steel plinth base collar
+    const plinth = new THREE.Mesh(track(new THREE.BoxGeometry(0.76, 0.09, 0.3)), pillarStainlessMat);
+    plinth.position.y = 0.045;
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
+    pGrp.add(plinth);
+
+    // 2. Outer brushed stainless frame rails
+    for (const sx of [-0.33, 0.33]) {
+      const rail = new THREE.Mesh(track(new THREE.BoxGeometry(0.055, 2.02, 0.21)), pillarStainlessMat);
+      rail.position.set(sx, 1.05, 0);
+      rail.castShadow = true;
+      pGrp.add(rail);
+    }
+
+    // 3. Top brushed metallic bevel cap + warm-gold LED accent strip
+    const cap = new THREE.Mesh(track(new THREE.BoxGeometry(0.72, 0.075, 0.23)), pillarStainlessMat);
+    cap.position.y = 2.06;
+    cap.castShadow = true;
+    pGrp.add(cap);
+
+    const topLed = new THREE.Mesh(track(new THREE.BoxGeometry(0.6, 0.04, 0.24)), smartTactileLedMat);
+    topLed.position.y = 1.99;
+    pGrp.add(topLed);
+
+    // 4. Dark anodized cabinet housing
+    const housing = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 1.9, 0.16)), pillarBodyMat);
+    housing.position.y = 1.02;
+    housing.castShadow = true;
+    pGrp.add(housing);
+
+    // 5. Front & back illuminated "Jalur Pemandu Cerdas" display faces
+    for (const fSign of [-1, 1] as const) {
+      const face = new THREE.Mesh(track(new THREE.PlaneGeometry(0.58, 1.74)), smartTactilePillarMat);
+      face.position.set(0, 1.02, fSign * 0.085);
+      if (fSign < 0) face.rotation.y = Math.PI;
+      pGrp.add(face);
+    }
+
+    parent.add(pGrp);
+  };
+
   const lampHaloGeo = track(new THREE.SphereGeometry(0.72, 12, 10));
   const registerPiezoTile = (
     parent: THREE.Object3D,
@@ -1235,6 +1428,38 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   medPaveTop.receiveShadow = true;
   jalanGroup.add(medPaveTop);
 
+  // Mitered strip helper (keeps uniform grating UV density along arbitrary mitered ends)
+  const createMiteredStripGeo = (
+    xMin: number,
+    xMax: number,
+    zMinA: number,
+    zMinB: number,
+    zMaxA: number,
+    zMaxB: number,
+    yTop: number,
+    tileLen = 100.0
+  ): THREE.BufferGeometry => {
+    const positions = new Float32Array([
+      xMin, yTop, zMinA,
+      xMax, yTop, zMinB,
+      xMax, yTop, zMaxB,
+      xMin, yTop, zMaxA,
+    ]);
+    const normals = new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]);
+    const uvs = new Float32Array([
+      0, zMinA / tileLen,
+      1, zMinB / tileLen,
+      1, zMaxB / tileLen,
+      0, zMaxA / tileLen,
+    ]);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex([0, 3, 2, 0, 2, 1]);
+    return track(geo);
+  };
+
   // Utility to split an axis interval by side-road driveway openings
   const splitIntervalByCuts = (
     minVal: number,
@@ -1257,7 +1482,63 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     return segs;
   };
 
+  // Mitered cut specification for angled & perpendicular side-street openings
+  type MiterCutSpec = {
+    lowAt: (lat: number) => number;
+    highAt: (lat: number) => number;
+  };
+  type MiterRegion = { minA: number; minB: number; maxA: number; maxB: number };
+
+  const flatMiterCut = (c0: number, c1: number): MiterCutSpec => ({
+    lowAt: () => c0,
+    highAt: () => c1,
+  });
+
+  const isInsideMiterCuts = (
+    posLong: number,
+    posLat: number,
+    cuts: MiterCutSpec[],
+    pad = 0
+  ): boolean => cuts.some((c) => posLong > c.lowAt(posLat) - pad && posLong < c.highAt(posLat) + pad);
+
+  const splitRegionsByMiterCuts = (
+    regions: MiterRegion[],
+    latMin: number,
+    latMax: number,
+    cuts: MiterCutSpec[]
+  ): MiterRegion[] => {
+    let result = [...regions];
+    for (const cut of cuts) {
+      const next: MiterRegion[] = [];
+      for (const reg of result) {
+        const cLowA = cut.lowAt(latMin);
+        const cLowB = cut.lowAt(latMax);
+        const cHighA = cut.highAt(latMin);
+        const cHighB = cut.highAt(latMax);
+        const regMin = Math.min(reg.minA, reg.minB);
+        const regMax = Math.max(reg.maxA, reg.maxB);
+        const cutMin = Math.min(cLowA, cLowB);
+        const cutMax = Math.max(cHighA, cHighB);
+        if (cutMax <= regMin + 0.1 || cutMin >= regMax - 0.1) {
+          next.push(reg);
+          continue;
+        }
+        if (Math.min(cLowA - reg.minA, cLowB - reg.minB) > 0.25) {
+          next.push({ minA: reg.minA, minB: reg.minB, maxA: cLowA, maxB: cLowB });
+        }
+        if (Math.min(reg.maxA - cHighA, reg.maxB - cHighB) > 0.25) {
+          next.push({ minA: cHighA, minB: cHighB, maxA: reg.maxA, maxB: reg.maxB });
+        }
+      }
+      result = next;
+    }
+    return result;
+  };
+
   const addWarningPadTo = (parent: THREE.Object3D, x: number, z: number, yCenter = 0.192) => {
+    const ledRim = new THREE.Mesh(track(new THREE.BoxGeometry(0.77, 0.016, 0.77)), smartTactileLedMat);
+    ledRim.position.set(x, yCenter - 0.002, z);
+    parent.add(ledRim);
     const pad = new THREE.Mesh(track(new THREE.BoxGeometry(0.72, 0.024, 0.72)), tactileDotsMat);
     pad.position.set(x, yCenter, z);
     parent.add(pad);
@@ -1285,103 +1566,66 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   const pembNorthGuideZ = JALAN_PEMBANGUNAN_Z - 9.3;
   const pembSouthGuideZ = JALAN_PEMBANGUNAN_Z + 9.3;
 
-  // Secondary road driveway cuts along Jalan Pendidikan sidewalks (zero sidewalk curb walls across side streets)
-  const pendSideRoadCuts: Record<'ne' | 'sw', Array<[number, number]>> = {
+  // Exact mitered asphalt-edge driveway cuts along Jalan Pendidikan sidewalks (eliminating all triangular grass gaps)
+  const horizPendCut = (zCenter: number, hw: number): MiterCutSpec => ({
+    lowAt: (u: number) => u + (zCenter - hw) * Math.SQRT2,
+    highAt: (u: number) => u + (zCenter + hw) * Math.SQRT2,
+  });
+
+  const pendMiterCuts: Record<'ne' | 'sw', MiterCutSpec[]> = {
     sw: [
-      [-92.8, -83.2], // sec_nw_cross
-      [-26.8, -17.2], // sec_sw_cross
-      [117.0, 138.5], // sec_south_ew_1_w (z=98)
-      [201.5, 223.0], // sec_south_ew_2_w (z=158)
+      flatMiterCut(-91.4, -84.6), // sec_nw_cross (s = -88 ± 3.4)
+      flatMiterCut(-25.4, -18.6), // sec_sw_cross (s = -22 ± 3.4)
+      horizPendCut(98.0, 3.6),    // sec_south_ew_1_w (z = 98 ± 3.6)
+      horizPendCut(158.0, 3.6),   // sec_south_ew_2_w (z = 158 ± 3.6)
     ],
     ne: [
-      [-68.0, -48.5], // sec_north_wedge (z=-56 across u in [17.6, 24.5])
-      [149.0, 170.5], // sec_south_ew_1_e (z=98 across u in [17.6, 24.5])
-      [234.0, 255.0], // sec_south_ew_2_e (z=158 across u in [17.6, 24.5])
+      horizPendCut(-56.0, 3.4),   // sec_north_wedge (z = -56 ± 3.4)
+      horizPendCut(98.0, 3.6),    // sec_south_ew_1_e (z = 98 ± 3.6)
+      horizPendCut(158.0, 3.6),   // sec_south_ew_2_e (z = 158 ± 3.6)
     ],
-  };
-
-  // Helper for straight or diagonal skewed tactile & grating strips
-  const addSkewedStrip = (
-    ax: number,
-    az: number,
-    bx: number,
-    bz: number,
-    width: number,
-    yPos: number,
-    mat: THREE.Material
-  ) => {
-    const dx = bx - ax;
-    const dz = bz - az;
-    const len = Math.hypot(dx, dz);
-    if (len < 0.3) return;
-    const mesh = new THREE.Mesh(track(new THREE.BoxGeometry(width, 0.02, len)), mat);
-    mesh.position.set((ax + bx) / 2, yPos, (az + bz) / 2);
-    mesh.rotation.y = Math.atan2(dx, dz);
-    jalanGroup.add(mesh);
   };
 
   // 3. Smart Sidewalks (Trotoar Cerdas) attached to Jalan Pendidikan local group (continuous NE [17.6, 24.5] & SW [-14.5, -7.6] edge-to-edge)
   for (const side of [-1, 1] as const) {
     const sideKey = side === 1 ? 'ne' : 'sw';
-    const cuts = pendSideRoadCuts[sideKey];
+    const mCuts = pendMiterCuts[sideKey];
 
     if (side === 1) {
       const uWideMin = WIDEN_NE_INNER_U;
       const uWideMax = WIDEN_NE_OUTER_U;
-      type MiterSeg = { sMinA: number; sMinB: number; sMaxA: number; sMaxB: number };
-      const neBaseRegions: MiterSeg[] = [
+      const neBaseRegions: MiterRegion[] = [
         {
-          sMinA: -halfRoadLen,
-          sMinB: -halfRoadLen,
-          sMaxA: sCitraAtU(uWideMin, -7.0),
-          sMaxB: sCitraAtU(uWideMax, -7.0),
+          minA: -halfRoadLen,
+          minB: -halfRoadLen,
+          maxA: sCitraAtU(uWideMin, -7.0),
+          maxB: sCitraAtU(uWideMax, -7.0),
         },
         {
-          sMinA: sCitraAtU(uWideMin, 7.0),
-          sMinB: sCitraAtU(uWideMax, 7.0),
-          sMaxA: sBeforePembangunan(uWideMin),
-          sMaxB: sBeforePembangunan(uWideMax),
+          minA: sCitraAtU(uWideMin, 7.0),
+          minB: sCitraAtU(uWideMax, 7.0),
+          maxA: sBeforePembangunan(uWideMin),
+          maxB: sBeforePembangunan(uWideMax),
         },
         {
-          sMinA: sAfterPembangunan(uWideMin),
-          sMinB: sAfterPembangunan(uWideMax),
-          sMaxA: halfRoadLen,
-          sMaxB: halfRoadLen,
+          minA: sAfterPembangunan(uWideMin),
+          minB: sAfterPembangunan(uWideMax),
+          maxA: halfRoadLen,
+          maxB: halfRoadLen,
         },
       ];
 
-      const neWideMiterSegs: MiterSeg[] = [];
-      for (const reg of neBaseRegions) {
-        const regMinBound = Math.min(reg.sMinA, reg.sMinB);
-        const regMaxBound = Math.max(reg.sMaxA, reg.sMaxB);
-        const activeCuts = cuts.filter(([c0, c1]) => c1 > regMinBound && c0 < regMaxBound).sort((a, b) => a[0] - b[0]);
-        if (activeCuts.length === 0) {
-          neWideMiterSegs.push(reg);
-        } else {
-          let curMinA = reg.sMinA;
-          let curMinB = reg.sMinB;
-          for (const [c0, c1] of activeCuts) {
-            if (c0 > Math.max(curMinA, curMinB) + 0.5) {
-              neWideMiterSegs.push({ sMinA: curMinA, sMinB: curMinB, sMaxA: c0, sMaxB: c0 });
-            }
-            curMinA = c1;
-            curMinB = c1;
-          }
-          if (Math.min(reg.sMaxA, reg.sMaxB) > Math.max(curMinA, curMinB) + 0.5) {
-            neWideMiterSegs.push({ sMinA: curMinA, sMinB: curMinB, sMaxA: reg.sMaxA, sMaxB: reg.sMaxB });
-          }
-        }
-      }
+      const neWideMiterSegs = splitRegionsByMiterCuts(neBaseRegions, uWideMin, uWideMax, mCuts);
 
       for (const seg of neWideMiterSegs) {
         const slab = new THREE.Mesh(
-          createMiteredSlabGeo(uWideMin, uWideMax, seg.sMinA, seg.sMinB, seg.sMaxA, seg.sMaxB, 0, 0.18),
+          createMiteredSlabGeo(uWideMin, uWideMax, seg.minA, seg.minB, seg.maxA, seg.maxB, 0, 0.18),
           concreteSideMat
         );
         slab.receiveShadow = true;
         jalanGroup.add(slab);
         const top = new THREE.Mesh(
-          createMiteredTopGeo(uWideMin, uWideMax, seg.sMinA, seg.sMinB, seg.sMaxA, seg.sMaxB, 0.184, 1.72, 2.2),
+          createMiteredTopGeo(uWideMin, uWideMax, seg.minA, seg.minB, seg.maxA, seg.maxB, 0.184, 1.72, 2.2),
           concreteMat
         );
         top.receiveShadow = true;
@@ -1407,95 +1651,106 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
         const wzMax = (s1 - sc.u) * Math.SQRT1_2;
         if (wzMax > pembNorthZ - 0.5 && wzMin < pembSouthZ + 0.5) continue;
         if (s1 > sCitraAtU(sc.u, -8.5) && s0 < sCitraAtU(sc.u, 8.5)) continue;
-        if (cuts.some(([c0, c1]) => s1 > c0 - 0.5 && s0 < c1 + 0.5)) continue;
+        if (mCuts.some((c) => s1 > c.lowAt(sc.u) - 1.5 && s0 < c.highAt(sc.u) + 1.5)) continue;
         registerPiezoTile(jalanGroup, 2.05, sc.len, sc.u, 0.189, sc.s);
       }
 
-      // NE Yellow Tactile Guiding Block continuously along u = 19.15 edge-to-edge (split at Citra Bakti, Pembangunan & cuts)
+      // NE Smart Tactile Guiding Block with LED rails continuously along u = 19.15 (split at Citra Bakti, Pembangunan & cuts)
       const guideWideU = NE_TACTILE_WIDE_U; // 19.15
       const citraWestCornerS = sCitraAtU(guideWideU, -9.2);
       const citraEastCornerS = sCitraAtU(guideWideU, 9.2);
       const pembNorthCornerWideS = guideWideU + pembNorthGuideZ * Math.SQRT2;
       const pembSouthCornerWideS = guideWideU + pembSouthGuideZ * Math.SQRT2;
+      const neGuideCuts: Array<[number, number]> = mCuts.map((c) => [c.lowAt(guideWideU) - 0.5, c.highAt(guideWideU) + 0.5]);
       const neGuideSpans = [
         { min: -halfRoadLen, max: citraWestCornerS, padStart: false, padEnd: true },
         { min: citraEastCornerS, max: pembNorthCornerWideS, padStart: true, padEnd: true },
         { min: pembSouthCornerWideS, max: halfRoadLen, padStart: true, padEnd: false },
       ];
-      for (const span of neGuideSpans) {
-        const pieces = splitIntervalByCuts(span.min, span.max, cuts);
+      neGuideSpans.forEach((span, sIdx) => {
+        const pieces = splitIntervalByCuts(span.min, span.max, neGuideCuts);
         pieces.forEach(([gsMin, gsMax], idx) => {
           const gLen = gsMax - gsMin;
           if (gLen <= 0.6) return;
-          addSkewedStrip(guideWideU, gsMin, guideWideU, gsMax, 0.62, 0.19, tactileGuideMat);
+          registerSmartTactileStrip(
+            jalanGroup,
+            guideWideU,
+            gsMin,
+            guideWideU,
+            gsMax,
+            0.62,
+            0.19,
+            tactileGuideMat,
+            `pend_ne_${sIdx}_${idx}`,
+            'sidewalk',
+            true
+          );
           if (idx > 0 || span.padStart) addWarningPad(guideWideU, gsMin, 0.192);
           if (idx < pieces.length - 1 || span.padEnd) addWarningPad(guideWideU, gsMax, 0.192);
         });
-      }
+      });
 
-      // NE Steel Grating continuously along u = 17.95 edge-to-edge
-      const grateWideU = WIDEN_NE_INNER_U + 0.35;
-      for (const [rMin, rMax] of [
-        [-halfRoadLen, sCitraAtU(grateWideU, -7.2)],
-        [sCitraAtU(grateWideU, 7.2), sBeforePembangunan(grateWideU) - 0.25],
-        [sAfterPembangunan(grateWideU) + 0.25, halfRoadLen],
-      ] as const) {
-        for (const [grMin, grMax] of splitIntervalByCuts(rMin, rMax, cuts)) {
-          addSkewedStrip(grateWideU, grMin, grateWideU, grMax, 0.62, 0.188, gratingMat);
-        }
-      }
-    } else {
-      // SW Sidewalk: Clean standard [-14.5, -7.6] along entire corridor, cut only by Jalan Pembangunan & side streets
-      const uMin = -SIDEWALK_OUTER_U;
-      const uMax = -SIDEWALK_INNER_U;
-      type MiterSeg = { sMinA: number; sMinB: number; sMaxA: number; sMaxB: number };
-      const rawRegions: MiterSeg[] = [
+      // NE Steel Grating continuously along u = 17.64..18.26 (mitered at intersections & side streets)
+      const grateUMin = WIDEN_NE_INNER_U + 0.04;
+      const grateUMax = WIDEN_NE_INNER_U + 0.66;
+      const neGrateRegions: MiterRegion[] = [
         {
-          sMinA: -halfRoadLen,
-          sMinB: -halfRoadLen,
-          sMaxA: sBeforePembWest(uMin),
-          sMaxB: sBeforePembWest(uMax),
+          minA: -halfRoadLen,
+          minB: -halfRoadLen,
+          maxA: sCitraAtU(grateUMin, -7.05),
+          maxB: sCitraAtU(grateUMax, -7.05),
         },
         {
-          sMinA: sAfterPembangunan(uMin),
-          sMinB: sAfterPembangunan(uMax),
-          sMaxA: halfRoadLen,
-          sMaxB: halfRoadLen,
+          minA: sCitraAtU(grateUMin, 7.05),
+          minB: sCitraAtU(grateUMax, 7.05),
+          maxA: sBeforePembangunan(grateUMin),
+          maxB: sBeforePembangunan(grateUMax),
+        },
+        {
+          minA: sAfterPembangunan(grateUMin),
+          minB: sAfterPembangunan(grateUMax),
+          maxA: halfRoadLen,
+          maxB: halfRoadLen,
+        },
+      ];
+      for (const seg of splitRegionsByMiterCuts(neGrateRegions, grateUMin, grateUMax, mCuts)) {
+        const gMesh = new THREE.Mesh(
+          createMiteredStripGeo(grateUMin, grateUMax, seg.minA, seg.minB, seg.maxA, seg.maxB, 0.188, 100.0),
+          gratingMat
+        );
+        gMesh.receiveShadow = true;
+        jalanGroup.add(gMesh);
+      }
+    } else {
+      // SW Sidewalk: Clean standard [-14.5, -7.6] along entire corridor, cut only by Jalan Pembangunan & mitered side streets
+      const uMin = -SIDEWALK_OUTER_U;
+      const uMax = -SIDEWALK_INNER_U;
+      const rawRegions: MiterRegion[] = [
+        {
+          minA: -halfRoadLen,
+          minB: -halfRoadLen,
+          maxA: sBeforePembWest(uMin),
+          maxB: sBeforePembWest(uMax),
+        },
+        {
+          minA: sAfterPembangunan(uMin),
+          minB: sAfterPembangunan(uMax),
+          maxA: halfRoadLen,
+          maxB: halfRoadLen,
         },
       ];
 
-      const swSegments: MiterSeg[] = [];
-      for (const reg of rawRegions) {
-        const regMinBound = Math.min(reg.sMinA, reg.sMinB);
-        const regMaxBound = Math.max(reg.sMaxA, reg.sMaxB);
-        const activeCuts = cuts.filter(([c0, c1]) => c1 > regMinBound && c0 < regMaxBound).sort((a, b) => a[0] - b[0]);
-        if (activeCuts.length === 0) {
-          swSegments.push(reg);
-        } else {
-          let curMinA = reg.sMinA;
-          let curMinB = reg.sMinB;
-          for (const [c0, c1] of activeCuts) {
-            if (c0 > Math.max(curMinA, curMinB) + 0.5) {
-              swSegments.push({ sMinA: curMinA, sMinB: curMinB, sMaxA: c0, sMaxB: c0 });
-            }
-            curMinA = c1;
-            curMinB = c1;
-          }
-          if (Math.min(reg.sMaxA, reg.sMaxB) > Math.max(curMinA, curMinB) + 0.5) {
-            swSegments.push({ sMinA: curMinA, sMinB: curMinB, sMaxA: reg.sMaxA, sMaxB: reg.sMaxB });
-          }
-        }
-      }
+      const swSegments = splitRegionsByMiterCuts(rawRegions, uMin, uMax, mCuts);
 
       for (const seg of swSegments) {
         const slab = new THREE.Mesh(
-          createMiteredSlabGeo(uMin, uMax, seg.sMinA, seg.sMinB, seg.sMaxA, seg.sMaxB, 0, 0.18),
+          createMiteredSlabGeo(uMin, uMax, seg.minA, seg.minB, seg.maxA, seg.maxB, 0, 0.18),
           concreteSideMat
         );
         slab.receiveShadow = true;
         jalanGroup.add(slab);
         const pavingTop = new THREE.Mesh(
-          createMiteredTopGeo(uMin, uMax, seg.sMinA, seg.sMinB, seg.sMaxA, seg.sMaxB, 0.184, 1.72, 2.2),
+          createMiteredTopGeo(uMin, uMax, seg.minA, seg.minB, seg.maxA, seg.maxB, 0.184, 1.72, 2.2),
           concreteMat
         );
         pavingTop.receiveShadow = true;
@@ -1521,141 +1776,237 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
         const wzMin = (s0 - solarU) * Math.SQRT1_2;
         const wzMax = (s1 - solarU) * Math.SQRT1_2;
         if (wzMax > pembNorthZ - 0.5 && wzMin < pembSouthZ + 0.5) continue;
-        if (cuts.some(([c0, c1]) => s1 > c0 - 0.5 && s0 < c1 + 0.5)) continue;
+        if (mCuts.some((c) => s1 > c.lowAt(solarU) - 1.5 && s0 < c.highAt(solarU) + 1.5)) continue;
         registerPiezoTile(jalanGroup, 2.05, sc.len, solarU, 0.189, sc.s);
       }
 
-      // SW Yellow Tactile Guiding Block (-9.15), extending smoothly onto the widened Zebra 2 corner landing
+      // SW Smart Tactile Guiding Block (-9.15) with LED rails, extending smoothly onto the widened Zebra 2 corner landing
       const guideU = -TACTILE_GUIDE_U;
+      const swGuideCuts: Array<[number, number]> = mCuts.map((c) => [c.lowAt(guideU) - 0.5, c.highAt(guideU) + 0.5]);
       const pembNorthCornerS = Math.max(guideU + pembNorthGuideZ * Math.SQRT2, ZEBRA_2_S);
       const pembSouthCornerS = guideU + pembSouthGuideZ * Math.SQRT2;
       const rawGuideSpans = [
         { min: -halfRoadLen, max: pembNorthCornerS, padStart: false, padEnd: true },
         { min: pembSouthCornerS, max: halfRoadLen, padStart: true, padEnd: false },
       ];
-      for (const span of rawGuideSpans) {
-        const pieces = splitIntervalByCuts(span.min, span.max, cuts);
+      rawGuideSpans.forEach((span, sIdx) => {
+        const pieces = splitIntervalByCuts(span.min, span.max, swGuideCuts);
         pieces.forEach(([gsMin, gsMax], idx) => {
           const gLen = gsMax - gsMin;
           if (gLen <= 0.6) return;
-          const guideStrip = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.02, gLen)), tactileGuideMat);
-          guideStrip.position.set(guideU, 0.19, (gsMin + gsMax) / 2);
-          jalanGroup.add(guideStrip);
+          registerSmartTactileStrip(
+            jalanGroup,
+            guideU,
+            gsMin,
+            guideU,
+            gsMax,
+            0.62,
+            0.19,
+            tactileGuideMat,
+            `pend_sw_${sIdx}_${idx}`,
+            'sidewalk',
+            true
+          );
           if (idx > 0 || span.padStart) addWarningPad(guideU, gsMin, 0.192);
           if (idx < pieces.length - 1 || span.padEnd) addWarningPad(guideU, gsMax, 0.192);
         });
-      }
+      });
 
-      // SW Steel Grating (-7.95)
-      const grateU = -(SIDEWALK_INNER_U + 0.35);
-      for (const [rMin, rMax] of [
-        [-halfRoadLen, sBeforePembWest(grateU) - 0.25],
-        [sAfterPembangunan(grateU) + 0.25, halfRoadLen],
-      ] as const) {
-        for (const [grMin, grMax] of splitIntervalByCuts(rMin, rMax, cuts)) {
-          const grLen = grMax - grMin;
-          if (grLen <= 0.8) continue;
-          const grateStrip = new THREE.Mesh(track(new THREE.PlaneGeometry(0.62, grLen)), gratingMat);
-          grateStrip.rotation.x = -Math.PI / 2;
-          grateStrip.position.set(grateU, 0.188, (grMin + grMax) / 2);
-          jalanGroup.add(grateStrip);
-        }
+      // SW Steel Grating (-8.26..-7.64), mitered cleanly at Jalan Pembangunan & side streets
+      const swGrateUMin = -(SIDEWALK_INNER_U + 0.66);
+      const swGrateUMax = -(SIDEWALK_INNER_U + 0.04);
+      const swGrateRegions: MiterRegion[] = [
+        {
+          minA: -halfRoadLen,
+          minB: -halfRoadLen,
+          maxA: sBeforePembWest(swGrateUMin),
+          maxB: sBeforePembWest(swGrateUMax),
+        },
+        {
+          minA: sAfterPembangunan(swGrateUMin),
+          minB: sAfterPembangunan(swGrateUMax),
+          maxA: halfRoadLen,
+          maxB: halfRoadLen,
+        },
+      ];
+      for (const seg of splitRegionsByMiterCuts(swGrateRegions, swGrateUMin, swGrateUMax, mCuts)) {
+        const grateMesh = new THREE.Mesh(
+          createMiteredStripGeo(swGrateUMin, swGrateUMax, seg.minA, seg.minB, seg.maxA, seg.maxB, 0.188, 100.0),
+          gratingMat
+        );
+        grateMesh.receiveShadow = true;
+        jalanGroup.add(grateMesh);
       }
     }
 
-    // Wide Rear Pedestrian Promenade Tactile Branch behind Halte (NE u=22.45 at s=7.5 / SW u=-12.45 at s=44.5)
+    // Wide Rear Pedestrian Promenade Smart Tactile Branch behind Halte (NE u=22.45 at s=7.5 / SW u=-12.45 at s=44.5)
     const halteS = side === 1 ? HALTE_NE_S : HALTE_SW_S;
     const guideU = side === 1 ? NE_TACTILE_WIDE_U : -TACTILE_GUIDE_U;
     const bypassU = side === 1 ? NE_HALTE_BYPASS_U : -HALTE_BYPASS_U;
     const bypassStartS = halteS - 7.8;
     const bypassEndS = halteS + 7.8;
-    const bypassStrip = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.58, 0.02, bypassEndS - bypassStartS)),
-      tactileBranchMat
+    registerSmartTactileStrip(
+      jalanGroup,
+      bypassU,
+      bypassStartS,
+      bypassU,
+      bypassEndS,
+      0.58,
+      0.19,
+      tactileBranchMat,
+      `halte_bypass_${sideKey}`,
+      'halte',
+      true
     );
-    bypassStrip.position.set(bypassU, 0.19, halteS);
-    jalanGroup.add(bypassStrip);
 
     // Perpendicular connectors at north/south ends of Halte connecting main path to rear bypass
-    const connWidth = Math.abs(bypassU - guideU);
-    const connCenterU = (bypassU + guideU) / 2;
-    for (const connS of [bypassStartS, bypassEndS]) {
-      const conn = new THREE.Mesh(
-        track(new THREE.BoxGeometry(0.58, 0.02, connWidth)),
-        tactileBranchMat
+    for (const [cIdx, connS] of [bypassStartS, bypassEndS].entries()) {
+      registerSmartTactileStrip(
+        jalanGroup,
+        guideU,
+        connS,
+        bypassU,
+        connS,
+        0.58,
+        0.19,
+        tactileBranchMat,
+        `halte_conn_${sideKey}_${cIdx}`,
+        'halte',
+        true
       );
-      conn.rotation.y = Math.PI / 2;
-      conn.position.set(connCenterU, 0.19, connS);
-      jalanGroup.add(conn);
       addWarningPad(guideU, connS, 0.192);
       addWarningPad(bypassU, connS, 0.192);
     }
   }
 
-  // Connecting tactile guide path + warning pads from Sekolah X gate (u = 24.3 -> 19.15 at s = SCHOOL_GATE_S)
-  const gateTactile = new THREE.Mesh(
-    track(new THREE.BoxGeometry(0.62, 0.02, 5.15)),
-    tactileBranchMat
+  // Smart Guiding Signage Pillars ("Jalur Pemandu Cerdas") near main bus stops & crosswalks on Jalan Pendidikan
+  buildSmartTactilePillar(jalanGroup, 20.45, 0.18, -0.3, 0);
+  buildSmartTactilePillar(jalanGroup, 20.45, 0.18, ZEBRA_2_S + 4.7, 0);
+  buildSmartTactilePillar(jalanGroup, -10.6, 0.18, -0.3, 0);
+  buildSmartTactilePillar(jalanGroup, -10.6, 0.18, HALTE_SW_S - 8.3, 0);
+  buildSmartTactilePillar(jalanGroup, -10.6, 0.18, ZEBRA_2_S + 4.3, 0);
+
+  // Connecting Smart Tactile guide path + warning pads from Sekolah X gate (u = 24.3 -> 19.15 at s = SCHOOL_GATE_S)
+  registerSmartTactileStrip(
+    jalanGroup,
+    NE_TACTILE_WIDE_U,
+    SCHOOL_GATE_S,
+    24.3,
+    SCHOOL_GATE_S,
+    0.62,
+    0.19,
+    tactileBranchMat,
+    'gate_threshold',
+    'sidewalk',
+    true
   );
-  gateTactile.rotation.y = Math.PI / 2;
-  gateTactile.position.set((NE_TACTILE_WIDE_U + 24.3) / 2, 0.19, SCHOOL_GATE_S);
-  jalanGroup.add(gateTactile);
   addWarningPad(NE_TACTILE_WIDE_U, SCHOOL_GATE_S, 0.192);
   addWarningPad(24.3, SCHOOL_GATE_S, 0.192);
 
-  // Connecting tactile guide paths + warning pads to every Smart RVM along Jalan Pendidikan
-  for (const rSpec of RVM_ZONE_SPECS) {
+  // Connecting Smart Tactile guide paths + warning pads to every Smart RVM along Jalan Pendidikan
+  for (const [rIdx, rSpec] of RVM_ZONE_SPECS.entries()) {
     const rSide = rSpec.side === 'ne' ? 1 : -1;
     const guideRefU = Math.abs(rSpec.u) > 16.0 ? NE_TACTILE_WIDE_U : rSide * TACTILE_GUIDE_U;
     const branchSpan = Math.abs(rSpec.u - guideRefU) - 0.5;
-    const rvmBranch = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.58, 0.02, branchSpan)),
-      tactileBranchMat
+    registerSmartTactileStrip(
+      jalanGroup,
+      guideRefU,
+      rSpec.s,
+      guideRefU + rSide * branchSpan,
+      rSpec.s,
+      0.58,
+      0.19,
+      tactileBranchMat,
+      `rvm_branch_${rIdx}`,
+      'sidewalk',
+      true
     );
-    rvmBranch.rotation.y = Math.PI / 2;
-    rvmBranch.position.set(guideRefU + rSide * (branchSpan / 2), 0.19, rSpec.s);
-    jalanGroup.add(rvmBranch);
     addWarningPad(guideRefU, rSpec.s, 0.192);
     addWarningPad(rSpec.u - rSide * 0.75, rSpec.s, 0.192);
   }
 
-  // Connecting tactile guide paths + warning pads to Zebra Crossings 1 & 2 on both sidewalks + central paved median at Zebra 2
-  const z1LeadSW = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.02, 1.5)), tactileBranchMat);
-  z1LeadSW.rotation.y = Math.PI / 2;
-  z1LeadSW.position.set(-8.4, 0.19, ZEBRA_1_S);
-  jalanGroup.add(z1LeadSW);
+  // Connecting Smart Tactile guide paths + warning pads to Zebra Crossings 1 & 2 on both sidewalks + central paved median at Zebra 2
+  registerSmartTactileStrip(
+    jalanGroup,
+    -TACTILE_GUIDE_U,
+    ZEBRA_1_S,
+    -7.65,
+    ZEBRA_1_S,
+    0.62,
+    0.19,
+    tactileBranchMat,
+    'z1_lead_sw',
+    'crosswalk',
+    true
+  );
   addWarningPad(-TACTILE_GUIDE_U, ZEBRA_1_S, 0.192);
   addWarningPad(-7.85, ZEBRA_1_S, 0.192);
 
-  const z1LeadNE = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.02, 1.5)), tactileBranchMat);
-  z1LeadNE.rotation.y = Math.PI / 2;
-  z1LeadNE.position.set(18.4, 0.19, ZEBRA_1_S);
-  jalanGroup.add(z1LeadNE);
+  registerSmartTactileStrip(
+    jalanGroup,
+    NE_TACTILE_WIDE_U,
+    ZEBRA_1_S,
+    17.65,
+    ZEBRA_1_S,
+    0.62,
+    0.19,
+    tactileBranchMat,
+    'z1_lead_ne',
+    'crosswalk',
+    true
+  );
   addWarningPad(NE_TACTILE_WIDE_U, ZEBRA_1_S, 0.192);
   addWarningPad(17.85, ZEBRA_1_S, 0.192);
 
   // Zebra 2 (under Jalan Layang, s = 68.5): SW lead connects directly onto the widened left sidewalk landing,
   // extended center median tactile links across u in [0.15, 10.15], and NE lead connects at s = 70.6!
   const z2SwLeadS = ZEBRA_2_S;
-  const z2LeadSW = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.02, 1.75)), tactileBranchMat);
-  z2LeadSW.rotation.y = Math.PI / 2;
-  z2LeadSW.position.set(-8.3, 0.19, z2SwLeadS);
-  jalanGroup.add(z2LeadSW);
+  registerSmartTactileStrip(
+    jalanGroup,
+    -TACTILE_GUIDE_U,
+    z2SwLeadS,
+    -7.45,
+    z2SwLeadS,
+    0.62,
+    0.19,
+    tactileBranchMat,
+    'z2_lead_sw',
+    'crosswalk',
+    true
+  );
   addWarningPad(-TACTILE_GUIDE_U, z2SwLeadS, 0.192);
   addWarningPad(-7.7, z2SwLeadS, 0.192);
 
   const z2NeLeadS = ZEBRA_2_S + 2.1;
-  const z2LeadNE = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.02, 1.5)), tactileBranchMat);
-  z2LeadNE.rotation.y = Math.PI / 2;
-  z2LeadNE.position.set(18.4, 0.19, z2NeLeadS);
-  jalanGroup.add(z2LeadNE);
+  registerSmartTactileStrip(
+    jalanGroup,
+    NE_TACTILE_WIDE_U,
+    z2NeLeadS,
+    17.65,
+    z2NeLeadS,
+    0.62,
+    0.19,
+    tactileBranchMat,
+    'z2_lead_ne',
+    'crosswalk',
+    true
+  );
   addWarningPad(NE_TACTILE_WIDE_U, z2NeLeadS, 0.192);
   addWarningPad(17.85, z2NeLeadS, 0.192);
 
-  const z2MedTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.02, 10.0)), tactileBranchMat);
-  z2MedTactile.rotation.y = Math.PI / 2;
-  z2MedTactile.position.set(5.15, 0.19, ZEBRA_2_S);
-  jalanGroup.add(z2MedTactile);
+  registerSmartTactileStrip(
+    jalanGroup,
+    0.15,
+    ZEBRA_2_S,
+    10.15,
+    ZEBRA_2_S,
+    0.62,
+    0.19,
+    tactileBranchMat,
+    'z2_med_tactile',
+    'crosswalk',
+    true
+  );
   addWarningPad(0.25, ZEBRA_2_S, 0.192);
   addWarningPad(10.05, ZEBRA_2_S, 0.192);
 
@@ -1721,20 +2072,24 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
       }
     }
 
-    // Tactile lead-in branches from sidewalk guide line to zebra edge (if requested)
+    // Smart Tactile lead-in branches from sidewalk guide line to zebra edge (with LED rails)
     if (tactileLatOffset !== null && posTactileOff !== null) {
       for (const side of [-1, 1] as const) {
         const edgeU = side === 1 ? posHalfW : roadHalfW;
         const tOff = side === 1 ? posTactileOff : tactileLatOffset;
-        const leadLen = Math.max(0.8, tOff - edgeU);
-        const leadCenter = edgeU + leadLen / 2;
-        const crossLead = new THREE.Mesh(
-          track(new THREE.BoxGeometry(0.58, 0.02, leadLen)),
-          tactileBranchMat
+        registerSmartTactileStrip(
+          parent,
+          side * tOff,
+          zCenter,
+          side * edgeU,
+          zCenter,
+          0.58,
+          0.19,
+          tactileBranchMat,
+          `${id}_lead_${side === 1 ? 'pos' : 'neg'}`,
+          'crosswalk',
+          true
         );
-        crossLead.rotation.y = Math.PI / 2;
-        crossLead.position.set(side * leadCenter, 0.19, zCenter);
-        parent.add(crossLead);
         addWarningPadTo(parent, side * tOff, zCenter, 0.192);
         addWarningPadTo(parent, side * (edgeU + 0.3), zCenter, 0.192);
       }
@@ -2477,33 +2832,63 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     helpGrp.add(helpFace);
     halteGrp.add(helpGrp);
 
-    // Tactile guiding branches + warning stud pads inside Halte (localX=-1.05 aligns with TACTILE_GUIDE_U=±9.15)
+    // Smart Tactile guiding branches + warning stud pads inside Halte (localX=-1.05 aligns with TACTILE_GUIDE_U)
     const addLocalPad = (lx: number, lz: number) => {
+      const rim = new THREE.Mesh(track(new THREE.BoxGeometry(0.71, 0.018, 0.71)), smartTactileLedMat);
+      rim.position.set(lx, 0.014, lz);
+      halteGrp.add(rim);
       const pad = new THREE.Mesh(track(new THREE.BoxGeometry(0.66, 0.03, 0.66)), tactileDotsMat);
       pad.position.set(lx, 0.017, lz);
       halteGrp.add(pad);
     };
     // Branch to Ticket Machine (z = 3.85)
-    const brTicket = new THREE.Mesh(track(new THREE.BoxGeometry(0.56, 0.027, 0.7)), tactileBranchMat);
-    brTicket.rotation.y = Math.PI / 2;
-    brTicket.position.set(-0.7, 0.016, 3.85);
-    halteGrp.add(brTicket);
+    registerSmartTactileStrip(
+      halteGrp,
+      -1.05,
+      3.85,
+      -0.35,
+      3.85,
+      0.56,
+      0.016,
+      tactileBranchMat,
+      `${id}_ticket`,
+      'halte',
+      true
+    );
     addLocalPad(-1.05, 3.85);
     addLocalPad(-0.62, 3.85);
 
     // Branch to Officer Post (z = -0.75) & Pusat Bantuan Kiosk (z = -2.05)
-    const brHelp = new THREE.Mesh(track(new THREE.BoxGeometry(0.56, 0.027, 0.7)), tactileBranchMat);
-    brHelp.rotation.y = Math.PI / 2;
-    brHelp.position.set(-0.7, 0.016, -2.05);
-    halteGrp.add(brHelp);
+    registerSmartTactileStrip(
+      halteGrp,
+      -1.05,
+      -2.05,
+      -0.35,
+      -2.05,
+      0.56,
+      0.016,
+      tactileBranchMat,
+      `${id}_help`,
+      'halte',
+      true
+    );
     addLocalPad(-1.05, -2.05);
     addLocalPad(-0.62, -2.05);
 
     // Branch to Automatic Platform Screen Doors (z = -3.15)
-    const brPsd = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.027, 1.3)), tactileBranchMat);
-    brPsd.rotation.y = Math.PI / 2;
-    brPsd.position.set(-1.7, 0.016, -3.15);
-    halteGrp.add(brPsd);
+    registerSmartTactileStrip(
+      halteGrp,
+      -1.05,
+      -3.15,
+      -2.35,
+      -3.15,
+      0.58,
+      0.016,
+      tactileBranchMat,
+      `${id}_psd`,
+      'halte',
+      true
+    );
     addLocalPad(-1.05, -3.15);
     addLocalPad(-2.15, -3.15);
 
@@ -2610,7 +2995,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
       if (wz > pembNorthZ - 1.5 && wz < pembSouthZ + 1.5) continue;
       if (side === 1 && s > sCitraAtU(poleU, -10.5) && s < sCitraAtU(poleU, 10.5)) continue;
       if (side === -1 && Math.abs(s - HALTE_SW_S) < 6.5) continue;
-      if (pendSideRoadCuts[side === 1 ? 'ne' : 'sw'].some(([c0, c1]) => s > c0 - 1.5 && s < c1 + 1.5)) continue;
+      if (isInsideMiterCuts(s, poleU, pendMiterCuts[side === 1 ? 'ne' : 'sw'], 1.5)) continue;
       buildStreetLightPole(jalanGroup, poleU, 0.18, s, -side);
 
       if (side === 1 && (s === -28 || s === -14 || s === 14 || s === 28)) {
@@ -2847,38 +3232,85 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   frontFieldWalk.receiveShadow = true;
   jalanGroup.add(frontFieldWalk);
 
-  // Continuous Yellow Tactile Guiding Blocks (height = 0.02m) with 90-degree warning dot corners all the way to Gedung Utama door!
+  // Continuous Smart Tactile Guiding Blocks with LED rails & 90-degree warning dot corners all the way to Gedung Utama door!
   // 1. From sidewalk threshold (u = 24.3) straight through open gate to courtyard corner (u = 31.4, s = -10.0)
-  const gateEntryTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, 7.1)), tactileBranchMat);
-  gateEntryTactile.rotation.y = Math.PI / 2;
-  gateEntryTactile.position.set(17.85 + SCHOOL_U_SHIFT, 0.19, SCHOOL_GATE_S);
-  jalanGroup.add(gateEntryTactile);
+  registerSmartTactileStrip(
+    jalanGroup,
+    14.3 + SCHOOL_U_SHIFT,
+    SCHOOL_GATE_S,
+    21.4 + SCHOOL_U_SHIFT,
+    SCHOOL_GATE_S,
+    0.58,
+    0.19,
+    tactileBranchMat,
+    'school_campus_0',
+    'sidewalk',
+    true
+  );
   addWarningPad(21.4 + SCHOOL_U_SHIFT, SCHOOL_GATE_S, 0.192);
 
   // 2. 90-degree turn south along courtyard walk (u = 31.4, s = -10.0 -> -2.7)
-  const courtyardTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, 7.3)), tactileBranchMat);
-  courtyardTactile.position.set(21.4 + SCHOOL_U_SHIFT, 0.19, -6.35);
-  jalanGroup.add(courtyardTactile);
+  registerSmartTactileStrip(
+    jalanGroup,
+    21.4 + SCHOOL_U_SHIFT,
+    SCHOOL_GATE_S,
+    21.4 + SCHOOL_U_SHIFT,
+    -2.7,
+    0.58,
+    0.19,
+    tactileBranchMat,
+    'school_campus_1',
+    'sidewalk',
+    true
+  );
   addWarningPad(21.4 + SCHOOL_U_SHIFT, -2.7, 0.192);
 
   // 3. 90-degree turn east along field/garden pedestrian walkway (s = -2.7, u = 31.4 -> 40.1)
-  const fieldApproachTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, 8.7)), tactileBranchMat);
-  fieldApproachTactile.rotation.y = Math.PI / 2;
-  fieldApproachTactile.position.set(25.75 + SCHOOL_U_SHIFT, 0.19, -2.7);
-  jalanGroup.add(fieldApproachTactile);
+  registerSmartTactileStrip(
+    jalanGroup,
+    21.4 + SCHOOL_U_SHIFT,
+    -2.7,
+    30.1 + SCHOOL_U_SHIFT,
+    -2.7,
+    0.58,
+    0.19,
+    tactileBranchMat,
+    'school_campus_2',
+    'sidewalk',
+    true
+  );
   addWarningPad(30.1 + SCHOOL_U_SHIFT, -2.7, 0.192);
 
   // 4. 90-degree turn south along Gedung Utama ground veranda (u = 40.1, s = -2.7 -> +2.0)
-  const verandaTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, 4.7)), tactileBranchMat);
-  verandaTactile.position.set(30.1 + SCHOOL_U_SHIFT, 0.19, -0.35);
-  jalanGroup.add(verandaTactile);
+  registerSmartTactileStrip(
+    jalanGroup,
+    30.1 + SCHOOL_U_SHIFT,
+    -2.7,
+    30.1 + SCHOOL_U_SHIFT,
+    2.0,
+    0.58,
+    0.19,
+    tactileBranchMat,
+    'school_campus_3',
+    'sidewalk',
+    true
+  );
   addWarningPad(30.1 + SCHOOL_U_SHIFT, 2.0, 0.192);
 
   // 5. Final 90-degree turn east straight into Gedung Utama Main Entrance Double Doors (s = +2.0, u = 40.1 -> 42.0)
-  const doorLeadTactile = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, 1.9)), tactileBranchMat);
-  doorLeadTactile.rotation.y = Math.PI / 2;
-  doorLeadTactile.position.set(31.05 + SCHOOL_U_SHIFT, 0.19, 2.0);
-  jalanGroup.add(doorLeadTactile);
+  registerSmartTactileStrip(
+    jalanGroup,
+    30.1 + SCHOOL_U_SHIFT,
+    2.0,
+    32.0 + SCHOOL_U_SHIFT,
+    2.0,
+    0.58,
+    0.19,
+    tactileBranchMat,
+    'school_campus_4',
+    'sidewalk',
+    true
+  );
   addWarningPad(31.85 + SCHOOL_U_SHIFT, 2.0, 0.192);
 
   // 1. Full, Unobstructed School Field (Lapangan Upacara & Olahraga Sekolah X)
@@ -3238,7 +3670,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   const citraRoadZMaxL = lzAtPendidikanU(-7.0, WIDEN_NE_INNER_U);
   const citraRoadZMaxR = lzAtPendidikanU(7.0, WIDEN_NE_INNER_U);
   const citraRoad = new THREE.Mesh(
-    createMiteredTopGeo(-7.0, 7.0, CITRA_Z_MIN, CITRA_Z_MIN, citraRoadZMaxL, citraRoadZMaxR, 0.022, 14.0, 14.0),
+    createMiteredTopGeo(-7.0, 7.0, CITRA_Z_MIN, CITRA_Z_MIN, citraRoadZMaxL, citraRoadZMaxR, 0.023, 14.0, 14.0),
     asphaltMat
   );
   citraRoad.receiveShadow = true;
@@ -3260,13 +3692,13 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   });
   citraGroup.add(citraDashInst);
 
-  // Side-road cuts along Jalan Citra Bakti (opening sidewalks/curbs/bollards cleanly at every side street)
+  // Exact asphalt-edge side-road cuts along Jalan Citra Bakti (eliminating all corner grass gaps)
   const citraSideRoadCuts: Record<'w' | 'e', Array<[number, number]>> = {
-    w: [[-91.0, -81.0]], // sec_north_wedge (z = -56, CITRA_GROUP_Z = 29.98 => lz = -85.98)
+    w: [[-89.38, -82.58]], // sec_north_wedge (z = -56 ± 3.4, CITRA_GROUP_Z = 29.98 => lz = -85.98 ± 3.4)
     e: [
-      [-47.0, -37.0],   // sec_ne_ew_1 (z = -12)
-      [-97.0, -87.0],   // sec_ne_ew_2 (z = -62)
-      [-157.0, -147.0], // sec_ne_ew_3 (z = -122)
+      [-45.58, -38.38],   // sec_ne_ew_1 (z = -12 ± 3.6)
+      [-95.58, -88.38],   // sec_ne_ew_2 (z = -62 ± 3.6)
+      [-155.58, -148.38], // sec_ne_ew_3 (z = -122 ± 3.6)
     ],
   };
 
@@ -3300,36 +3732,56 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
       citraGroup.add(cPave);
     });
 
-    // Steel drainage grating along Citra Bakti curbs (cut cleanly at side roads)
+    // Steel drainage grating along Citra Bakti curbs wrapping cleanly around BOTH corners to Jalan Pendidikan grate
     const cCurbJoinZ = lzAtPendidikanU(cSide * 7.35, WIDEN_NE_OUTER_U);
-    for (const [g0, g1] of splitIntervalByCuts(CITRA_Z_MIN, cCurbJoinZ, cuts)) {
-      const gLen = g1 - g0;
-      if (gLen < 0.8) continue;
-      const cGrate = new THREE.Mesh(track(new THREE.PlaneGeometry(0.55, gLen)), gratingMat);
-      cGrate.rotation.x = -Math.PI / 2;
-      cGrate.position.set(cSide * 7.35, 0.188, (g0 + g1) / 2);
+    const cGrateXMin = cSide * 7.35 - 0.28;
+    const cGrateXMax = cSide * 7.35 + 0.28;
+    const cGrateEndA = lzAtPendidikanU(cGrateXMin, WIDEN_NE_INNER_U + 0.04);
+    const cGrateEndB = lzAtPendidikanU(cGrateXMax, WIDEN_NE_INNER_U + 0.04);
+    const grateSegs = splitIntervalByCuts(CITRA_Z_MIN, Math.max(cGrateEndA, cGrateEndB), cuts);
+    grateSegs.forEach(([g0, g1], idx) => {
+      const isLast = idx === grateSegs.length - 1;
+      const gMaxA = isLast ? cGrateEndA : g1;
+      const gMaxB = isLast ? cGrateEndB : g1;
+      if (Math.min(gMaxA, gMaxB) - g0 < 0.8) return;
+      const cGrate = new THREE.Mesh(
+        createMiteredStripGeo(cGrateXMin, cGrateXMax, g0, g0, gMaxA, gMaxB, 0.188, 100.0),
+        gratingMat
+      );
+      cGrate.receiveShadow = true;
       citraGroup.add(cGrate);
-    }
+    });
 
-    // Yellow tactile guiding block extending all the way to widened Jalan Pendidikan NE guide line (u = 19.15)!
+    // Smart Tactile Guiding Block with LED rails extending to widened Jalan Pendidikan NE guide line (u = 19.15)
     const cGuideX = cSide * 9.2;
     const cGuideEndZ = lzAtPendidikanU(cGuideX, NE_TACTILE_WIDE_U);
-    const guidePieces = splitIntervalByCuts(CITRA_Z_MIN, cGuideEndZ, cuts);
+    const citraGuideCuts: Array<[number, number]> = cuts.map(([c0, c1]) => [c0 - 0.5, c1 + 0.5]);
+    const guidePieces = splitIntervalByCuts(CITRA_Z_MIN, cGuideEndZ, citraGuideCuts);
     guidePieces.forEach(([g0, g1], idx) => {
       const gLen = g1 - g0;
       if (gLen < 0.6) return;
-      const cGuide = new THREE.Mesh(track(new THREE.BoxGeometry(0.56, 0.02, gLen)), tactileGuideMat);
-      cGuide.position.set(cGuideX, 0.19, (g0 + g1) / 2);
-      citraGroup.add(cGuide);
+      registerSmartTactileStrip(
+        citraGroup,
+        cGuideX,
+        g0,
+        cGuideX,
+        g1,
+        0.56,
+        0.19,
+        tactileGuideMat,
+        `citra_${cSide}_${idx}`,
+        'sidewalk',
+        true
+      );
       if (idx > 0) addWarningPadTo(citraGroup, cGuideX, g0, 0.192);
       addWarningPadTo(citraGroup, cGuideX, g1, 0.192);
     });
 
-    // Dense hydraulic bollards along Sekolah X eastern perimeter & Citra Bakti (skipping side-road cuts & zebra crossing)
-    const cBollMaxZ = lzAtPendidikanU(cSide * 7.85, WIDEN_NE_OUTER_U) - 0.8;
+    // Dense hydraulic bollards along Sekolah X eastern perimeter & Citra Bakti (wrapping cleanly to Jalan Pendidikan corner)
+    const cBollMaxZ = lzAtPendidikanU(cSide * 7.85, WIDEN_NE_INNER_U + 0.65);
     for (let bz = -80; bz <= cBollMaxZ; bz += 1.45) {
       if (Math.abs(bz - citraZebraZ) < 3.4) continue;
-      if (cuts.some(([c0, c1]) => bz >= c0 - 0.4 && bz <= c1 + 0.4)) continue;
+      if (cuts.some(([c0, c1]) => bz >= c0 - 0.5 && bz <= c1 + 0.5)) continue;
       const col = new THREE.Mesh(collarGeo, darkBaseMat);
       col.position.set(cSide * 7.85, 0.19, bz);
       citraGroup.add(col);
@@ -3353,6 +3805,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   const citraPelican = createRoadPelican(citraGroup, 'zebra_citra', citraZebraZ, 7.0, 7.65, 9.2, false);
   pelicans.zebra_citra = citraPelican;
   extraPelicans.push(citraPelican);
+  buildSmartTactilePillar(citraGroup, 10.6, 0.18, -23.8, Math.PI);
   buildRvmStation(citraGroup, 11.0, 0.18, -82, -Math.PI / 2);
   buildRvmStation(citraGroup, 11.0, 0.18, -55, -Math.PI / 2);
   buildDecorativeCctv(citraGroup, 11.3, 0.18, -74, -Math.PI / 2);
@@ -3378,7 +3831,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
       -pembHalfLen,
       JALAN_PEMBANGUNAN_Z - (-7.0) - SIDEWALK_INNER_U * Math.SQRT2,
       JALAN_PEMBANGUNAN_Z - pembWestNorthCurbLx - SIDEWALK_INNER_U * Math.SQRT2,
-      0.018,
+      0.021,
       14.0,
       32.0
     ),
@@ -3395,7 +3848,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
       JALAN_PEMBANGUNAN_Z - 7.0 + WIDEN_NE_INNER_U * Math.SQRT2,
       pembHalfLen,
       pembHalfLen,
-      0.018,
+      0.021,
       14.0,
       32.0
     ),
@@ -3435,17 +3888,24 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   pelicans.zebra_pemb_e = pembEastPelican;
   extraPelicans.push(pembEastPelican);
 
-  // Secondary road driveway cuts along Jalan Pembangunan north (pSide=+1) & south (pSide=-1) sidewalks
-  const pembSideRoadCuts: Record<'n' | 's', Array<[number, number]>> = {
+  buildSmartTactilePillar(pembangunanGroup, -10.6, 0.18, pembZebraWestX + 4.3, 0);
+  buildSmartTactilePillar(pembangunanGroup, 10.6, 0.18, pembZebraEastX + 4.0, Math.PI);
+
+  // Exact mitered side-road driveway cuts along Jalan Pembangunan north (pSide=+1) & south (pSide=-1) sidewalks
+  const pembDiagCut: MiterCutSpec = {
+    lowAt: (lx) => JALAN_PEMBANGUNAN_Z - lx - 51.6 * Math.SQRT2,
+    highAt: (lx) => JALAN_PEMBANGUNAN_Z - lx - 44.4 * Math.SQRT2,
+  };
+  const pembMiterCuts: Record<'n' | 's', MiterCutSpec[]> = {
     n: [
-      [-25.5, -6.5], // sec_sw_diag crossing north sidewalk
-      [113.0, 123.0], // sec_ne_ns_1 (x = 118)
-      [173.0, 183.0], // sec_ne_ns_2 (x = 178)
+      pembDiagCut,                // sec_sw_diag (45-deg mitered cut)
+      flatMiterCut(114.4, 121.6), // sec_ne_ns_1 (x = 118 ± 3.6)
+      flatMiterCut(174.4, 181.6), // sec_ne_ns_2 (x = 178 ± 3.6)
     ],
     s: [
-      [-67.2, -56.8], // sec_south_ns_w (x = -62)
-      [-6.5, 9.5],    // sec_sw_diag crossing south sidewalk
-      [117.0, 127.0], // sec_south_ns_e (x = 122)
+      flatMiterCut(-65.6, -58.4), // sec_south_ns_w (x = -62 ± 3.6)
+      pembDiagCut,                // sec_sw_diag (45-deg mitered cut)
+      flatMiterCut(118.4, 125.6), // sec_south_ns_e (x = 122 ± 3.6)
     ],
   };
 
@@ -3454,7 +3914,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     const xMax = pSide === 1 ? 12.0 : -7.0;
     const westXMin = pSide === 1 ? pembWestNorthCurbLx : xMin;
     const westXMax = xMax;
-    const cuts = pembSideRoadCuts[pSide === 1 ? 'n' : 's'];
+    const mCuts = pembMiterCuts[pSide === 1 ? 'n' : 's'];
 
     // Mitered boundaries where Jalan Pembangunan sidewalks meet Jalan Pendidikan outer sidewalks (u=-14.5 SW, u=+24.5 NE)
     const wZMaxA = JALAN_PEMBANGUNAN_Z - westXMin - SIDEWALK_OUTER_U * Math.SQRT2;
@@ -3462,113 +3922,108 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     const eZMinA = JALAN_PEMBANGUNAN_Z - xMin + WIDEN_NE_OUTER_U * Math.SQRT2;
     const eZMinB = JALAN_PEMBANGUNAN_Z - xMax + WIDEN_NE_OUTER_U * Math.SQRT2;
 
-    type PembSeg = { zMinA: number; zMinB: number; zMaxA: number; zMaxB: number; sMinX: number; sMaxX: number };
-    const baseRegions: PembSeg[] = [
-      { zMinA: -pembHalfLen, zMinB: -pembHalfLen, zMaxA: wZMaxA, zMaxB: wZMaxB, sMinX: westXMin, sMaxX: westXMax },
-      { zMinA: eZMinA, zMinB: eZMinB, zMaxA: pembHalfLen, zMaxB: pembHalfLen, sMinX: xMin, sMaxX: xMax },
-    ];
+    const westPembSegs = splitRegionsByMiterCuts(
+      [{ minA: -pembHalfLen, minB: -pembHalfLen, maxA: wZMaxA, maxB: wZMaxB }],
+      westXMin,
+      westXMax,
+      mCuts
+    );
+    const eastPembSegs = splitRegionsByMiterCuts(
+      [{ minA: eZMinA, minB: eZMinB, maxA: pembHalfLen, maxB: pembHalfLen }],
+      xMin,
+      xMax,
+      mCuts
+    );
 
-    const pembSwSegs: PembSeg[] = [];
-    for (const reg of baseRegions) {
-      const rMin = Math.min(reg.zMinA, reg.zMinB);
-      const rMax = Math.max(reg.zMaxA, reg.zMaxB);
-      const activeCuts = cuts.filter(([c0, c1]) => c1 > rMin && c0 < rMax).sort((a, b) => a[0] - b[0]);
-      if (activeCuts.length === 0) {
-        pembSwSegs.push(reg);
-      } else {
-        let curMinA = reg.zMinA;
-        let curMinB = reg.zMinB;
-        for (const [c0, c1] of activeCuts) {
-          if (c0 > Math.max(curMinA, curMinB) + 0.5) {
-            pembSwSegs.push({
-              zMinA: curMinA,
-              zMinB: curMinB,
-              zMaxA: c0,
-              zMaxB: c0,
-              sMinX: reg.sMinX,
-              sMaxX: reg.sMaxX,
-            });
-          }
-          curMinA = c1;
-          curMinB = c1;
-        }
-        if (Math.min(reg.zMaxA, reg.zMaxB) > Math.max(curMinA, curMinB) + 0.5) {
-          pembSwSegs.push({
-            zMinA: curMinA,
-            zMinB: curMinB,
-            zMaxA: reg.zMaxA,
-            zMaxB: reg.zMaxB,
-            sMinX: reg.sMinX,
-            sMaxX: reg.sMaxX,
-          });
-        }
-      }
-    }
+    const pembSwSegs: Array<MiterRegion & { sMinX: number; sMaxX: number }> = [
+      ...westPembSegs.map((seg) => ({ ...seg, sMinX: westXMin, sMaxX: westXMax })),
+      ...eastPembSegs.map((seg) => ({ ...seg, sMinX: xMin, sMaxX: xMax })),
+    ];
 
     for (const seg of pembSwSegs) {
       const pSlab = new THREE.Mesh(
-        createMiteredSlabGeo(seg.sMinX, seg.sMaxX, seg.zMinA, seg.zMinB, seg.zMaxA, seg.zMaxB, 0, 0.18),
+        createMiteredSlabGeo(seg.sMinX, seg.sMaxX, seg.minA, seg.minB, seg.maxA, seg.maxB, 0, 0.18),
         concreteSideMat
       );
       pSlab.receiveShadow = true;
       pembangunanGroup.add(pSlab);
 
       const pPave = new THREE.Mesh(
-        createMiteredTopGeo(seg.sMinX, seg.sMaxX, seg.zMinA, seg.zMinB, seg.zMaxA, seg.zMaxB, 0.184, 1.72, 2.2),
+        createMiteredTopGeo(seg.sMinX, seg.sMaxX, seg.minA, seg.minB, seg.maxA, seg.maxB, 0.184, 1.72, 2.2),
         concreteMat
       );
       pPave.receiveShadow = true;
       pembangunanGroup.add(pPave);
     }
 
-    // Curb grating trimmed to exact curb intersection & side-road openings
+    // Curb grating trimmed to exact mitered curb intersections & side-road openings
     const curbXWest = pSide === 1 ? pembWestNorthCurbLx + 0.55 : -7.55;
     const curbXEast = pSide * 7.55;
-    const curbWEnd = JALAN_PEMBANGUNAN_Z - curbXWest - (SIDEWALK_INNER_U + 0.35) * Math.SQRT2;
-    const curbEStart = JALAN_PEMBANGUNAN_Z - curbXEast + WIDEN_NE_OUTER_U * Math.SQRT2;
-    for (const [r0, r1, cX] of [
-      [-pembHalfLen, curbWEnd, curbXWest],
-      [curbEStart, pembHalfLen, curbXEast],
+    const gWestMin = curbXWest - 0.29;
+    const gWestMax = curbXWest + 0.29;
+    const gEastMin = curbXEast - 0.29;
+    const gEastMax = curbXEast + 0.29;
+    const curbWEndA = JALAN_PEMBANGUNAN_Z - gWestMin - (SIDEWALK_INNER_U + 0.04) * Math.SQRT2;
+    const curbWEndB = JALAN_PEMBANGUNAN_Z - gWestMax - (SIDEWALK_INNER_U + 0.04) * Math.SQRT2;
+    const curbEStartA = JALAN_PEMBANGUNAN_Z - gEastMin + (WIDEN_NE_INNER_U + 0.04) * Math.SQRT2;
+    const curbEStartB = JALAN_PEMBANGUNAN_Z - gEastMax + (WIDEN_NE_INNER_U + 0.04) * Math.SQRT2;
+    for (const [gMinX, gMaxX, baseReg] of [
+      [gWestMin, gWestMax, { minA: -pembHalfLen, minB: -pembHalfLen, maxA: curbWEndA, maxB: curbWEndB }],
+      [gEastMin, gEastMax, { minA: curbEStartA, minB: curbEStartB, maxA: pembHalfLen, maxB: pembHalfLen }],
     ] as const) {
-      for (const [g0, g1] of splitIntervalByCuts(r0, r1, cuts)) {
-        const gLen = g1 - g0;
-        if (gLen <= 0.8) continue;
-        const pGrate = new THREE.Mesh(track(new THREE.PlaneGeometry(0.58, gLen)), gratingMat);
-        pGrate.rotation.x = -Math.PI / 2;
-        pGrate.position.set(cX, 0.188, (g0 + g1) / 2);
+      for (const gSeg of splitRegionsByMiterCuts([baseReg], gMinX, gMaxX, mCuts)) {
+        const pGrate = new THREE.Mesh(
+          createMiteredStripGeo(gMinX, gMaxX, gSeg.minA, gSeg.minB, gSeg.maxA, gSeg.maxB, 0.188, 100.0),
+          gratingMat
+        );
+        pGrate.receiveShadow = true;
         pembangunanGroup.add(pGrate);
       }
     }
 
-    // Yellow tactile guiding block extending exact corner-to-corner into Jalan Pendidikan's SW (-9.15) & widened NE (+19.15) guide strips!
+    // Smart Tactile Guiding Block with LED rails extending corner-to-corner into Jalan Pendidikan's guides
     const pGuideXWest = pSide === 1 ? pembWestNorthCurbLx + 2.3 : -9.3;
     const pGuideXEast = pSide * 9.3;
+    const curbWEnd = JALAN_PEMBANGUNAN_Z - curbXWest - (SIDEWALK_INNER_U + 0.35) * Math.SQRT2;
+    const curbEStart = JALAN_PEMBANGUNAN_Z - curbXEast + WIDEN_NE_OUTER_U * Math.SQRT2;
     const guideWEnd = JALAN_PEMBANGUNAN_Z - pGuideXWest - TACTILE_GUIDE_U * Math.SQRT2;
     const guideEStart = JALAN_PEMBANGUNAN_Z - pGuideXEast + NE_TACTILE_WIDE_U * Math.SQRT2;
-    for (const [r0, r1, pStart, pEnd, gX] of [
-      [-pembHalfLen, guideWEnd, false, true, pGuideXWest],
-      [guideEStart, pembHalfLen, true, false, pGuideXEast],
+    for (const [r0, r1, pStart, pEnd, gX, rIdx] of [
+      [-pembHalfLen, guideWEnd, false, true, pGuideXWest, 0],
+      [guideEStart, pembHalfLen, true, false, pGuideXEast, 1],
     ] as const) {
-      const pieces = splitIntervalByCuts(r0, r1, cuts);
+      const guideCuts: Array<[number, number]> = mCuts.map((c) => [c.lowAt(gX) - 0.5, c.highAt(gX) + 0.5]);
+      const pieces = splitIntervalByCuts(r0, r1, guideCuts);
       pieces.forEach(([z0, z1], idx) => {
         const gLen = z1 - z0;
         if (gLen <= 0.6) return;
-        const pGuide = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.02, gLen)), tactileGuideMat);
-        pGuide.position.set(gX, 0.19, (z0 + z1) / 2);
-        pembangunanGroup.add(pGuide);
+        registerSmartTactileStrip(
+          pembangunanGroup,
+          gX,
+          z0,
+          gX,
+          z1,
+          0.58,
+          0.19,
+          tactileGuideMat,
+          `pemb_${pSide}_${rIdx}_${idx}`,
+          'sidewalk',
+          true
+        );
         if (idx > 0 || pStart) addWarningPadTo(pembangunanGroup, gX, z0, 0.192);
         if (idx < pieces.length - 1 || pEnd) addWarningPadTo(pembangunanGroup, gX, z1, 0.192);
       });
     }
 
-    // Dense hydraulic bollards along Jalan Pembangunan active corridor (skipping intersection, zebras & cuts)
+    // Dense hydraulic bollards along Jalan Pembangunan active corridor (skipping intersection, zebras & mitered cuts)
     const bollardXWest = pSide === 1 ? pembWestNorthCurbLx + 1.15 : -8.15;
     const bollardXEast = pSide * 8.15;
     for (const [r0, r1, bX] of [
       [-40, curbWEnd - 1.2, bollardXWest],
       [curbEStart + 0.8, 146, bollardXEast],
     ] as const) {
-      for (const [b0, b1] of splitIntervalByCuts(r0, r1, cuts)) {
+      const bollardCuts: Array<[number, number]> = mCuts.map((c) => [c.lowAt(bX) - 0.5, c.highAt(bX) + 0.5]);
+      for (const [b0, b1] of splitIntervalByCuts(r0, r1, bollardCuts)) {
         for (let bz = b0; bz <= b1; bz += 1.45) {
           if (Math.abs(bz - pembZebraWestX) < 3.4 || Math.abs(bz - pembZebraEastX) < 3.4) continue;
           const col = new THREE.Mesh(collarGeo, darkBaseMat);
@@ -3590,7 +4045,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     ] as const) {
       for (let sz = r0; sz <= r1; sz += 18) {
         if (Math.abs(sz - pembZebraWestX) < 4.8 || Math.abs(sz - pembZebraEastX) < 4.8) continue;
-        if (cuts.some(([c0, c1]) => sz + 2.5 >= c0 && sz - 2.5 <= c1)) continue;
+        if (isInsideMiterCuts(sz, sX, mCuts, 2.5)) continue;
         registerPiezoTile(pembangunanGroup, 1.85, 5.0, sX, 0.189, sz);
         buildStreetLightPole(pembangunanGroup, pSide * 11.4, 0.18, sz, -pSide);
       }
@@ -3599,7 +4054,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     // Extended streetlights out to horizon edges (-460..+460)
     for (let sz = -460; sz <= 460; sz += 38) {
       if (sz >= -68 && sz <= 156) continue;
-      if (cuts.some(([c0, c1]) => sz + 1.5 >= c0 && sz - 1.5 <= c1)) continue;
+      if (isInsideMiterCuts(sz, pSide * 11.4, mCuts, 1.5)) continue;
       buildStreetLightPole(pembangunanGroup, pSide * 11.4, 0.18, sz, -pSide, 0, false);
     }
   }
@@ -3615,8 +4070,9 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
   for (let s = -460; s <= 460; s += 36) {
     if (s >= -64 && s <= 146) continue;
     for (const side of [-1, 1] as const) {
-      if (pendSideRoadCuts[side === 1 ? 'ne' : 'sw'].some(([c0, c1]) => s > c0 - 1.5 && s < c1 + 1.5)) continue;
-      buildStreetLightPole(jalanGroup, side === 1 ? 24.0 : -14.0, 0.18, s, -side, 0, false);
+      const poleU = side === 1 ? 24.0 : -14.0;
+      if (isInsideMiterCuts(s, poleU, pendMiterCuts[side === 1 ? 'ne' : 'sw'], 1.5)) continue;
+      buildStreetLightPole(jalanGroup, poleU, 0.18, s, -side, 0, false);
     }
   }
 
@@ -3782,7 +4238,7 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     overpassGrp.add(rampSub);
   }
 
-  // 12B. Secondary Neighborhood Streets Grid (flush asphalt connections into main roads, zero curb barriers)
+  // 12B. Secondary Neighborhood Streets Grid (flush asphalt connections into main roads, zero curb overlap/Z-fighting)
   const secRoadMat = track(new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.88 }));
   const secCurbMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.88 }));
   for (const seg of SECONDARY_ROAD_SEGMENTS) {
@@ -3795,16 +4251,22 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     secGrp.position.set((seg.ax + seg.bx) / 2, 0, (seg.az + seg.bz) / 2);
     secGrp.rotation.y = angle;
 
-    const curbW = (seg.roadHalfWidth + seg.sidewalkWidth) * 2;
-    const secCurb = new THREE.Mesh(track(new THREE.PlaneGeometry(curbW, len)), secCurbMat);
-    secCurb.rotation.x = -Math.PI / 2;
-    secCurb.position.y = 0.008;
-    secCurb.receiveShadow = true;
-    secGrp.add(secCurb);
+    const isDiag = Math.abs(dx) > 1 && Math.abs(dz) > 1;
+    const isEastWest = Math.abs(dx) >= Math.abs(dz);
+    const yLayer = isDiag ? 0.015 : isEastWest ? 0.011 : 0.013;
+
+    // Non-overlapping outer sidewalk curbs flanking the asphalt edge (never underneath asphalt)
+    for (const cSide of [-1, 1] as const) {
+      const secCurb = new THREE.Mesh(track(new THREE.PlaneGeometry(seg.sidewalkWidth, len)), secCurbMat);
+      secCurb.rotation.x = -Math.PI / 2;
+      secCurb.position.set(cSide * (seg.roadHalfWidth + seg.sidewalkWidth * 0.5), yLayer - 0.004, 0);
+      secCurb.receiveShadow = true;
+      secGrp.add(secCurb);
+    }
 
     const secAsphalt = new THREE.Mesh(track(new THREE.PlaneGeometry(seg.roadHalfWidth * 2, len)), secRoadMat);
     secAsphalt.rotation.x = -Math.PI / 2;
-    secAsphalt.position.y = 0.017;
+    secAsphalt.position.y = yLayer;
     secAsphalt.receiveShadow = true;
     secGrp.add(secAsphalt);
 
@@ -4101,6 +4563,116 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     energyBoostLights.push(boostPt);
   }
 
+  // 14B. Build Instanced Smart Tactile LED Rails, World-Space Guidance Nodes, and Dynamic Glow Slot Pool
+  if (pendingSmartTactileBars.length > 0) {
+    const ledBarGeo = track(new THREE.BoxGeometry(0.06, 0.024, 1));
+    const ledBarInst = new THREE.InstancedMesh(ledBarGeo, smartTactileLedMat, pendingSmartTactileBars.length);
+    const _ledDummy = new THREE.Object3D();
+    const _worldMat = new THREE.Matrix4();
+    const _localMat = new THREE.Matrix4();
+    const _localQuat = new THREE.Quaternion();
+    const _localEuler = new THREE.Euler();
+    const _localScale = new THREE.Vector3();
+    const _wPos = new THREE.Vector3();
+    const _wQuat = new THREE.Quaternion();
+    const _wScale = new THREE.Vector3();
+
+    pendingSmartTactileBars.forEach((bar, idx) => {
+      _localEuler.set(0, bar.yaw, 0);
+      _localQuat.setFromEuler(_localEuler);
+      _localScale.set(1, 1, bar.len);
+      _localMat.compose(bar.localPos, _localQuat, _localScale);
+      _worldMat.multiplyMatrices(bar.parent.matrixWorld, _localMat);
+      _worldMat.decompose(_wPos, _wQuat, _wScale);
+      _ledDummy.position.copy(_wPos);
+      _ledDummy.quaternion.copy(_wQuat);
+      _ledDummy.scale.copy(_wScale);
+      _ledDummy.updateMatrix();
+      ledBarInst.setMatrixAt(idx, _ledDummy.matrix);
+    });
+    ledBarInst.computeBoundingSphere();
+    worldGroup.add(ledBarInst);
+  }
+
+  const _nodeWorldQuat = new THREE.Quaternion();
+  pendingSmartTactileNodes.forEach((node, idx) => {
+    const worldPos = node.localPos.clone().applyMatrix4(node.parent.matrixWorld);
+    node.parent.getWorldQuaternion(_nodeWorldQuat);
+    const dirVec = node.localDir.clone().applyQuaternion(_nodeWorldQuat);
+    dirVec.y = 0;
+    if (dirVec.lengthSq() > 1e-6) dirVec.normalize();
+    smartTactileNodes.push({
+      id: idx,
+      chainId: node.chainId,
+      seqIndex: node.seqIndex,
+      worldPos,
+      dirVec,
+      tileLen: node.tileLen,
+      tileWidth: node.tileWidth,
+      isJunction: node.zoneLabel === 'crosswalk' || node.zoneLabel === 'halte',
+      zoneLabel: node.zoneLabel,
+      activation: 0,
+      cooldown: 0,
+    });
+  });
+
+  const glowBarSideGeo = track(new THREE.BoxGeometry(0.085, 0.032, 1.24));
+  const glowBarCenterGeo = track(new THREE.BoxGeometry(0.032, 0.028, 1.24));
+  const glowHaloGeo = track(new THREE.PlaneGeometry(0.84, 1.32));
+  const smartTactileGlowSlots: SmartTactileGlowSlot[] = [];
+
+  for (let i = 0; i < 56; i++) {
+    const slotGrp = new THREE.Group();
+    slotGrp.visible = false;
+
+    const ledMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xfef9c3,
+        emissive: 0xfde047,
+        emissiveIntensity: 0,
+        roughness: 0.15,
+        metalness: 0.05,
+      })
+    );
+    const haloMat = track(
+      new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+
+    for (const sideX of [-0.265, 0.265]) {
+      const sideBar = new THREE.Mesh(glowBarSideGeo, ledMat);
+      sideBar.position.set(sideX, 0.015, 0);
+      slotGrp.add(sideBar);
+    }
+    const centerBar = new THREE.Mesh(glowBarCenterGeo, ledMat);
+    centerBar.position.set(0, 0.014, 0);
+    slotGrp.add(centerBar);
+
+    const halo = new THREE.Mesh(glowHaloGeo, haloMat);
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.set(0, 0.008, 0);
+    slotGrp.add(halo);
+
+    worldGroup.add(slotGrp);
+    smartTactileGlowSlots.push({
+      group: slotGrp,
+      ledMat,
+      haloMat,
+    });
+  }
+
+  const smartTactileLights: THREE.PointLight[] = [];
+  for (let i = 0; i < 2; i++) {
+    const stLight = new THREE.PointLight(0xfde047, 0, 7.5, 1.8);
+    worldGroup.add(stLight);
+    smartTactileLights.push(stLight);
+  }
+
   // 15. Litter collectible mesh map (populated & toggled dynamically)
   const litterMeshes = new Map<string, THREE.Group>();
 
@@ -4115,6 +4687,11 @@ export function buildSekolahXWorld(maxAniso: number): WorldHandles {
     streetLightLampMat,
     streetPointLights,
     piezoTiles,
+    smartTactileNodes,
+    smartTactileLedMat,
+    smartTactileGlowSlots,
+    smartTactileLights,
+    smartTactilePillarMat,
     streetLamps,
     energyPulses,
     energyBoostLights,

@@ -72,18 +72,23 @@ export function createTactileGuidingTexture(maxAniso: number, repeatX = 1, repea
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#facc15';
+  ctx.fillStyle = '#eab308';
   ctx.fillRect(0, 0, 128, 128);
 
-  // Raised directional ribs
+  // Subtle embedded LED edge channels along left & right rims
+  ctx.fillStyle = '#fef9c3';
+  ctx.fillRect(3, 6, 7, 116);
+  ctx.fillRect(118, 6, 7, 116);
+
+  // Raised directional ribs centered cleanly between LED rails
   for (let i = 0; i < 4; i++) {
-    const x = 14 + i * 28;
-    ctx.fillStyle = '#eab308';
-    ctx.fillRect(x, 8, 16, 112);
+    const x = 18 + i * 25;
+    ctx.fillStyle = '#ca8a04';
+    ctx.fillRect(x, 8, 14, 112);
     ctx.fillStyle = '#fef08a';
     ctx.fillRect(x + 2, 10, 4, 108);
   }
-  ctx.strokeStyle = '#ca8a04';
+  ctx.strokeStyle = '#a16207';
   ctx.lineWidth = 2;
   ctx.strokeRect(1, 1, 126, 126);
 
@@ -99,26 +104,191 @@ export function createTactileDotsTexture(maxAniso: number, repeatX = 1, repeatY 
   ctx.fillStyle = '#facc15';
   ctx.fillRect(0, 0, 128, 128);
 
+  // Warm gold LED perimeter accent
+  ctx.strokeStyle = '#fef9c3';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(4, 4, 120, 120);
+
   // 4x4 raised warning studs (tenji blister dots)
   for (let row = 0; row < 4; row++) {
     for (let col = 0; col < 4; col++) {
-      const cx = 16 + col * 32;
-      const cy = 16 + row * 32;
+      const cx = 20 + col * 29;
+      const cy = 20 + row * 29;
       ctx.fillStyle = '#ca8a04';
       ctx.beginPath();
-      ctx.arc(cx + 1, cy + 2, 9, 0, Math.PI * 2);
+      ctx.arc(cx + 1, cy + 2, 8.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#fef08a';
       ctx.beginPath();
-      ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }
-  ctx.strokeStyle = '#ca8a04';
+  ctx.strokeStyle = '#a16207';
   ctx.lineWidth = 2;
   ctx.strokeRect(1, 1, 126, 126);
 
   return finalizeTexture(canvas, maxAniso, repeatX, repeatY);
+}
+
+export function createSmartTactilePillarTexture(maxAniso: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 640;
+  const ctx = canvas.getContext('2d')!;
+
+  // Sleek dark anodized slate background
+  const bg = ctx.createLinearGradient(0, 0, 0, 640);
+  bg.addColorStop(0, '#0f172a');
+  bg.addColorStop(0.5, '#1e293b');
+  bg.addColorStop(1, '#0b1120');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 256, 640);
+
+  // Outer metallic/cyan border
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(6, 6, 244, 628);
+
+  // Header: Pedestrian with White Cane icon + "Jalur Pemandu Cerdas"
+  ctx.fillStyle = '#ffffff';
+  // Head
+  ctx.beginPath();
+  ctx.arc(44, 42, 11, 0, Math.PI * 2);
+  ctx.fill();
+  // Body & legs
+  ctx.fillRect(38, 56, 12, 34);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.moveTo(42, 88);
+  ctx.lineTo(32, 116);
+  ctx.moveTo(46, 88);
+  ctx.lineTo(56, 116);
+  // Arm + white cane
+  ctx.moveTo(48, 62);
+  ctx.lineTo(64, 78);
+  ctx.stroke();
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.moveTo(64, 78);
+  ctx.lineTo(84, 118);
+  ctx.stroke();
+  ctx.strokeStyle = '#ef4444';
+  ctx.beginPath();
+  ctx.moveTo(79, 108);
+  ctx.lineTo(84, 118);
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 24px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('Jalur', 96, 44);
+  ctx.fillText('Pemandu', 96, 72);
+  ctx.fillStyle = '#fde047';
+  ctx.fillText('Cerdas', 96, 100);
+
+  // Header divider
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.35)';
+  ctx.fillRect(20, 134, 216, 2);
+
+  const features = [
+    { label: 'Panduan Audio', sub: 'Suara Arah & Zona', type: 'audio', color: '#38bdf8' },
+    { label: 'Getar (Haptik)', sub: 'Peringatan Tepi', type: 'haptic', color: '#38bdf8' },
+    { label: 'Sensor Tekanan', sub: 'Deteksi Langkah', type: 'pressure', color: '#38bdf8' },
+    { label: 'LED Guidance', sub: 'Pencahayaan Aktif', type: 'led', color: '#fde047' },
+  ] as const;
+
+  features.forEach((feat, idx) => {
+    const ry = 166 + idx * 106;
+    // Icon frame
+    ctx.strokeStyle = feat.color;
+    ctx.lineWidth = 3;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.fillRect(20, ry, 58, 58);
+    ctx.strokeRect(20, ry, 58, 58);
+
+    const cx = 49;
+    const cy = ry + 29;
+    ctx.strokeStyle = feat.color;
+    ctx.fillStyle = feat.color;
+    ctx.lineWidth = 2.6;
+
+    if (feat.type === 'audio') {
+      ctx.beginPath();
+      ctx.moveTo(cx - 14, cy - 6);
+      ctx.lineTo(cx - 6, cy - 6);
+      ctx.lineTo(cx + 3, cy - 13);
+      ctx.lineTo(cx + 3, cy + 13);
+      ctx.lineTo(cx - 6, cy + 6);
+      ctx.lineTo(cx - 14, cy + 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx + 5, cy, 8, -0.7, 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + 6, cy, 14, -0.7, 0.7);
+      ctx.stroke();
+    } else if (feat.type === 'haptic') {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 11, -0.8, 0.8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 11, Math.PI - 0.8, Math.PI + 0.8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 18, -0.7, 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 18, Math.PI - 0.7, Math.PI + 0.7);
+      ctx.stroke();
+    } else if (feat.type === 'pressure') {
+      ctx.beginPath();
+      ctx.arc(cx, cy + 4, 6, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy + 4, 13, Math.PI + 0.4, -0.4);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 19);
+      ctx.lineTo(cx, cy - 6);
+      ctx.moveTo(cx - 6, cy - 11);
+      ctx.lineTo(cx, cy - 5);
+      ctx.lineTo(cx + 6, cy - 11);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(cx - 18, cy - 8, 36, 16);
+      for (let d = -12; d <= 12; d += 8) {
+        ctx.fillRect(cx + d - 2, cy - 3, 4, 6);
+      }
+    }
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 17px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(feat.label, 90, ry + 20);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 13px "DM Sans", sans-serif';
+    ctx.fillText(feat.sub, 90, ry + 43);
+
+    if (idx < features.length - 1) {
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.fillRect(20, ry + 78, 216, 1.5);
+    }
+  });
+
+  // Bottom warm-gold LED accent bar
+  ctx.fillStyle = '#fde047';
+  ctx.fillRect(20, 594, 216, 12);
+  ctx.fillStyle = '#fef9c3';
+  ctx.fillRect(26, 597, 204, 6);
+
+  return finalizeTexture(canvas, maxAniso);
 }
 
 export function createConcretePavingTexture(
