@@ -47,6 +47,8 @@ export interface TactileGuidanceEvaluationInput {
   playerYaw: number;
   steppedNode: GuidanceNodeLike | null;
   nearestNodeDist: number;
+  tunanetraPov?: boolean;
+  nearestNodePos?: { x: number; z: number } | null;
   nodes: GuidanceNodeLike[];
   corners: TactileCornerPoint[];
   halteLandmarks: TactileLandmarkPoint[];
@@ -218,6 +220,8 @@ export class VoiceGuidanceController {
       playerYaw,
       steppedNode,
       nearestNodeDist,
+      tunanetraPov = false,
+      nearestNodePos = null,
       nodes,
       corners,
       halteLandmarks,
@@ -231,6 +235,9 @@ export class VoiceGuidanceController {
     let candidate: TactileVoiceCue | null = null;
 
     if (steppedNode) {
+      if (this.lastCueKey === 'off_path') {
+        this.lastCueKey = null;
+      }
       this.wasOnTactile = true;
       this.tactileStreakTime += dt;
 
@@ -358,8 +365,8 @@ export class VoiceGuidanceController {
           candidate = {
             cueKey: `facility:halte:${nearestHalte.id}`,
             category: 'facility',
-            speakText: 'Anda tiba di zona Halte Bus',
-            subtitleText: 'Anda tiba di zona Halte Bus',
+            speakText: 'Tiba di Halte Bus',
+            subtitleText: 'Tiba di Halte Bus',
             urgent: false,
           };
         }
@@ -376,15 +383,32 @@ export class VoiceGuidanceController {
           urgent: false,
         };
       }
-    } else if (!onRoad && this.wasOnTactile && nearestNodeDist > 1.35 && this.tactileStreakTime >= 0.12) {
+    } else if (
+      !onRoad &&
+      (tunanetraPov
+        ? nearestNodeDist > 1.05 && (this.wasOnTactile || (isMoving && nearestNodeDist < 8.0))
+        : this.wasOnTactile && nearestNodeDist > 1.35 && this.tactileStreakTime >= 0.12)
+    ) {
       // Player stepped off yellow guiding block onto regular sidewalk
       this.wasOnTactile = false;
       this.tactileStreakTime = 0;
+      let offPathText = 'Anda keluar dari jalur pemandu';
+      if (tunanetraPov) {
+        const recoverSide = nearestNodePos
+          ? computeRelativeSide(playerX, playerZ, playerYaw, nearestNodePos.x, nearestNodePos.z)
+          : 'depan';
+        offPathText =
+          recoverSide === 'kiri'
+            ? 'Keluar dari jalur pemandu, geser ke kiri'
+            : recoverSide === 'kanan'
+              ? 'Keluar dari jalur pemandu, geser ke kanan'
+              : 'Keluar dari jalur pemandu, kembali ke ubin kuning';
+      }
       candidate = {
         cueKey: 'off_path',
         category: 'off_path',
-        speakText: 'Anda keluar dari jalur pemandu',
-        subtitleText: 'Anda keluar dari jalur pemandu',
+        speakText: offPathText,
+        subtitleText: offPathText,
         urgent: true,
       };
     } else if (onRoad) {
@@ -396,11 +420,12 @@ export class VoiceGuidanceController {
     if (!candidate) return null;
 
     // Smart Anti-Spam & Cooldown Gate
-    if (candidate.cueKey === this.lastCueKey) {
+    if (candidate.cueKey === this.lastCueKey && !(tunanetraPov && candidate.cueKey === 'off_path')) {
       return null;
     }
 
-    const sameCueCooldown = candidate.cueKey === 'off_path' ? 6.0 : 10.0;
+    const sameCueCooldown =
+      candidate.cueKey === 'off_path' ? (tunanetraPov ? 3.8 : 6.0) : 10.0;
     const prevSameCueAt = this.cueCooldowns.get(candidate.cueKey) ?? -999;
     if (nowSec - prevSameCueAt < sameCueCooldown) {
       return null;
@@ -410,9 +435,11 @@ export class VoiceGuidanceController {
     const minGlobalGap =
       candidate.category === 'crosswalk'
         ? 0.8
-        : candidate.urgent
-          ? 2.2
-          : 4.5;
+        : tunanetraPov && candidate.category === 'off_path'
+          ? 0.25
+          : candidate.urgent
+            ? 2.2
+            : 4.5;
 
     if (elapsedGlobal < minGlobalGap) {
       return null;

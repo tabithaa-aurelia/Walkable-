@@ -58,6 +58,7 @@ import {
 } from '../game/simLogic';
 import {
   buildTactileCornerGraph,
+  computeRelativeSide,
   VoiceGuidanceController,
 } from '../game/tactileGuidance';
 import type {
@@ -77,6 +78,7 @@ import type {
   TechNotification,
   TicketInfo,
   TimeOfDay,
+  TunanetraVisionMode,
   VehicleState,
 } from '../game/types';
 import {
@@ -105,6 +107,7 @@ export interface SimulationApi {
 interface SimulationCanvasProps {
   gameState: GameState;
   role: McRole;
+  visionMode: TunanetraVisionMode;
   timeOfDay: TimeOfDay;
   muted: boolean;
   voiceGuidanceEnabled: boolean;
@@ -121,6 +124,8 @@ interface SimulationCanvasProps {
   }) => void;
   onTogglePause: () => void;
   onToggleVoiceGuidance: () => void;
+  onCycleVisionMode: () => void;
+  onExitFirstPerson: () => void;
   apiRef: React.MutableRefObject<SimulationApi | null>;
 }
 
@@ -174,6 +179,7 @@ function detectSoftwareGl(): boolean {
 export function SimulationCanvas({
   gameState,
   role,
+  visionMode,
   timeOfDay,
   muted,
   voiceGuidanceEnabled,
@@ -184,6 +190,8 @@ export function SimulationCanvas({
   onTripComplete,
   onTogglePause,
   onToggleVoiceGuidance,
+  onCycleVisionMode,
+  onExitFirstPerson,
   apiRef,
 }: SimulationCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -191,6 +199,7 @@ export function SimulationCanvas({
   // Latest React props stored in refs so WebGL effect never tears down
   const gameStateRef = useRef(gameState);
   const roleRef = useRef(role);
+  const visionModeRef = useRef(visionMode);
   const timeOfDayRef = useRef(timeOfDay);
   const voiceGuidanceEnabledRef = useRef(voiceGuidanceEnabled);
   const modalOpenRef = useRef(modalOpen);
@@ -201,6 +210,8 @@ export function SimulationCanvas({
     onTripComplete,
     onTogglePause,
     onToggleVoiceGuidance,
+    onCycleVisionMode,
+    onExitFirstPerson,
   });
 
   useEffect(() => {
@@ -210,6 +221,10 @@ export function SimulationCanvas({
   useEffect(() => {
     roleRef.current = role;
   }, [role]);
+
+  useEffect(() => {
+    visionModeRef.current = visionMode;
+  }, [visionMode]);
 
   useEffect(() => {
     timeOfDayRef.current = timeOfDay;
@@ -236,8 +251,19 @@ export function SimulationCanvas({
       onTripComplete,
       onTogglePause,
       onToggleVoiceGuidance,
+      onCycleVisionMode,
+      onExitFirstPerson,
     };
-  }, [onHudUpdate, onOpenTicketModal, onOpenOfficerModal, onTripComplete, onTogglePause, onToggleVoiceGuidance]);
+  }, [
+    onHudUpdate,
+    onOpenTicketModal,
+    onOpenOfficerModal,
+    onTripComplete,
+    onTogglePause,
+    onToggleVoiceGuidance,
+    onCycleVisionMode,
+    onExitFirstPerson,
+  ]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -297,21 +323,24 @@ export function SimulationCanvas({
     scene.add(hemiLight);
 
     const sunLight = new THREE.DirectionalLight(initLighting.sunColor, initLighting.sunIntensity);
-    sunLight.position.set(28, 46, -18);
+    const sunOffset = new THREE.Vector3(32, 52, -22);
+    sunLight.position.copy(sunOffset);
     sunLight.castShadow = !isSoftwareGl;
-    sunLight.shadow.mapSize.set(1024, 1024);
-    const d = 48;
+    sunLight.shadow.mapSize.set(isSoftwareGl ? 1024 : 2048, isSoftwareGl ? 1024 : 2048);
+    sunLight.shadow.radius = 2.5;
+    const d = 56;
     sunLight.shadow.camera.left = -d;
     sunLight.shadow.camera.right = d;
     sunLight.shadow.camera.top = d;
     sunLight.shadow.camera.bottom = -d;
     sunLight.shadow.camera.near = 2;
-    sunLight.shadow.camera.far = 120;
-    sunLight.shadow.bias = -0.0005;
-    sunLight.shadow.normalBias = 0.02;
+    sunLight.shadow.camera.far = 140;
+    sunLight.shadow.bias = -0.0004;
+    sunLight.shadow.normalBias = 0.025;
     scene.add(sunLight);
+    scene.add(sunLight.target);
 
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.4);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.44);
     rimLight.position.set(-30, 18, 30);
     scene.add(rimLight);
 
@@ -363,6 +392,21 @@ export function SimulationCanvas({
       voiceSubtitleTimer: 0,
       voiceSubtitleText: '',
       voiceSubtitleCategory: 'straight' as TactileVoiceCategory,
+      fpvYaw: Math.PI / 4,
+      fpvPitch: -0.1,
+      prevFpv: false,
+      prevCanvasFilter: '',
+      caneTapTimer: 0,
+      caneSweepSide: 1 as 1 | -1,
+      trafficHumTimer: 0,
+      busBeaconTimer: 0,
+      lastDockedNotifiedId: '' as string,
+      tunanetraOnTactile: true,
+      tunanetraOnRoad: false,
+      tunanetraOffPathDir: null as 'kiri' | 'kanan' | 'depan' | null,
+      tunanetraTrafficDist: null as number | null,
+      audioPulseSeq: 0,
+      lastAudioLabel: 'Siap Menavigasi Jalur Pemandu',
     };
 
     const halteNeWorld = suToWorld(HALTE_NE_S, NE_TACTILE_WIDE_U);
@@ -405,6 +449,43 @@ export function SimulationCanvas({
     playerChar.group.position.set(simState.playerX, 0.18, simState.playerZ);
     playerChar.group.rotation.y = simState.playerYaw;
     scene.add(playerChar.group);
+
+    // First-person sweeping white cane (visible in Low Vision POV)
+    const fpvCaneGroup = new THREE.Group();
+    const fpvCaneShaftGeo = new THREE.CylinderGeometry(0.012, 0.014, 1.38, 10);
+    const fpvCaneShaftMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0xe2e8f0,
+      emissiveIntensity: 0.45,
+      roughness: 0.3,
+    });
+    const fpvCaneShaft = new THREE.Mesh(fpvCaneShaftGeo, fpvCaneShaftMat);
+    fpvCaneShaft.position.set(0, 0, 0.69);
+    fpvCaneShaft.rotation.x = Math.PI / 2;
+    fpvCaneGroup.add(fpvCaneShaft);
+    const fpvCaneBandGeo = new THREE.CylinderGeometry(0.014, 0.015, 0.22, 10);
+    const fpvCaneBandMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0xef4444,
+      emissiveIntensity: 0.65,
+      roughness: 0.3,
+    });
+    const fpvCaneBand = new THREE.Mesh(fpvCaneBandGeo, fpvCaneBandMat);
+    fpvCaneBand.position.set(0, 0, 1.15);
+    fpvCaneBand.rotation.x = Math.PI / 2;
+    fpvCaneGroup.add(fpvCaneBand);
+    const fpvCaneTipGeo = new THREE.SphereGeometry(0.024, 10, 10);
+    const fpvCaneTipMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xfde047,
+      emissiveIntensity: 1.6,
+      roughness: 0.2,
+    });
+    const fpvCaneTip = new THREE.Mesh(fpvCaneTipGeo, fpvCaneTipMat);
+    fpvCaneTip.position.set(0, 0, 1.38);
+    fpvCaneGroup.add(fpvCaneTip);
+    fpvCaneGroup.visible = false;
+    scene.add(fpvCaneGroup);
 
     // Pelicans
     const pelicans: PelicanState[] = createInitialPelicans();
@@ -543,10 +624,11 @@ export function SimulationCanvas({
       scene.add(bm.group);
     }
 
-    // Diverse Animated NPCs (Elderly, Child, Pregnant, Wheelchair, Blind, Student, plus scripted Litter Offenders)
+    // Diverse Animated NPCs (Elderly, Child, Pregnant, Wheelchair, Blind, Student, Adult Male/Female, plus scripted Litter Offenders)
     const npcSpecs: Array<{
       id: string;
       kind: NpcKind;
+      variantIndex: number;
       s: number;
       u: number;
       dirSign: 1 | -1;
@@ -555,16 +637,22 @@ export function SimulationCanvas({
       canLitter?: boolean;
       litterCooldown?: number;
     }> = [
-      { id: 'npc-offender', kind: 'student', s: -12.0, u: 20.6, dirSign: 1, mode: 'sidewalk', canLitter: true, litterCooldown: 0.4 },
-      { id: 'npc-1', kind: 'elderly', s: -21, u: 19.4, dirSign: 1, mode: 'sidewalk' },
-      { id: 'npc-2', kind: 'child', s: 1.5, u: 21.4, dirSign: -1, mode: 'sidewalk', canLitter: true, litterCooldown: 14.5 },
-      { id: 'npc-3', kind: 'pregnant', s: 5.5, u: 19.6, dirSign: 1, mode: 'waiting_halte', targetHalte: 'halte_ne' },
-      { id: 'npc-4', kind: 'wheelchair', s: 4.2, u: 19.1, dirSign: 1, mode: 'waiting_halte', targetHalte: 'halte_ne' },
-      { id: 'npc-5', kind: 'blind', s: 12, u: -9.0, dirSign: -1, mode: 'sidewalk' },
-      { id: 'npc-6', kind: 'student', s: HALTE_SW_S - 1.5, u: -9.5, dirSign: -1, mode: 'waiting_halte', targetHalte: 'halte_sw' },
+      { id: 'npc-offender', kind: 'student', variantIndex: 0, s: -12.0, u: 20.6, dirSign: 1, mode: 'sidewalk', canLitter: true, litterCooldown: 0.4 },
+      { id: 'npc-1', kind: 'elderly', variantIndex: 0, s: -21, u: 19.4, dirSign: 1, mode: 'sidewalk' },
+      { id: 'npc-2', kind: 'child', variantIndex: 1, s: 1.5, u: 21.4, dirSign: -1, mode: 'sidewalk', canLitter: true, litterCooldown: 14.5 },
+      { id: 'npc-3', kind: 'pregnant', variantIndex: 0, s: 5.5, u: 19.6, dirSign: 1, mode: 'waiting_halte', targetHalte: 'halte_ne' },
+      { id: 'npc-4', kind: 'wheelchair', variantIndex: 0, s: 4.2, u: 19.1, dirSign: 1, mode: 'waiting_halte', targetHalte: 'halte_ne' },
+      { id: 'npc-5', kind: 'blind', variantIndex: 0, s: 12, u: -9.0, dirSign: -1, mode: 'sidewalk' },
+      { id: 'npc-6', kind: 'student', variantIndex: 1, s: HALTE_SW_S - 1.5, u: -9.5, dirSign: -1, mode: 'waiting_halte', targetHalte: 'halte_sw' },
+      { id: 'npc-7', kind: 'adult_male', variantIndex: 0, s: -6.0, u: 20.2, dirSign: 1, mode: 'sidewalk' },
+      { id: 'npc-8', kind: 'adult_female', variantIndex: 1, s: 24.0, u: 20.4, dirSign: -1, mode: 'sidewalk' },
+      { id: 'npc-9', kind: 'elderly', variantIndex: 1, s: -16.0, u: -10.5, dirSign: 1, mode: 'sidewalk' },
+      { id: 'npc-10', kind: 'pregnant', variantIndex: 1, s: 28.0, u: -10.4, dirSign: -1, mode: 'sidewalk' },
+      { id: 'npc-11', kind: 'child', variantIndex: 0, s: -30.0, u: 20.8, dirSign: 1, mode: 'sidewalk' },
+      { id: 'npc-12', kind: 'wheelchair', variantIndex: 1, s: HALTE_SW_S + 0.8, u: -9.2, dirSign: -1, mode: 'waiting_halte', targetHalte: 'halte_sw' },
     ];
     const npcs: NpcActor[] = npcSpecs.map((spec) => {
-      const handles = buildCharacterMesh(spec.kind, world.contactShadowTex);
+      const handles = buildCharacterMesh(spec.kind, world.contactShadowTex, spec.variantIndex);
       scene.add(handles.group);
       let bottleMesh: THREE.Group | undefined;
       if (spec.canLitter) {
@@ -579,7 +667,14 @@ export function SimulationCanvas({
         s: spec.s,
         u: spec.u,
         dirSign: spec.dirSign,
-        speed: spec.kind === 'elderly' ? 1.4 : spec.kind === 'child' ? 2.2 : 1.85,
+        speed:
+          spec.kind === 'elderly'
+            ? 1.35
+            : spec.kind === 'pregnant'
+              ? 1.5
+              : spec.kind === 'child'
+                ? 2.15
+                : 1.85,
         mode: spec.mode,
         targetHalte: spec.targetHalte,
         walkPhase: Math.random() * Math.PI * 2,
@@ -740,7 +835,23 @@ export function SimulationCanvas({
       if (code === 'KeyV' && !e.repeat && gameStateRef.current === 'playing' && !modalOpenRef.current) {
         callbacksRef.current.onToggleVoiceGuidance();
       }
-      if ((code === 'Escape' || code === 'KeyP') && !e.repeat && gameStateRef.current === 'playing') {
+      if (
+        code === 'KeyC' &&
+        !e.repeat &&
+        gameStateRef.current === 'playing' &&
+        !modalOpenRef.current &&
+        roleRef.current === 'tunanetra'
+      ) {
+        callbacksRef.current.onCycleVisionMode();
+      }
+      if (code === 'Escape' && !e.repeat && gameStateRef.current === 'playing') {
+        if (!modalOpenRef.current && roleRef.current === 'tunanetra' && visionModeRef.current !== 'normal') {
+          callbacksRef.current.onExitFirstPerson();
+        } else {
+          callbacksRef.current.onTogglePause();
+        }
+      }
+      if (code === 'KeyP' && !e.repeat && gameStateRef.current === 'playing') {
         callbacksRef.current.onTogglePause();
       }
       keysHeld.add(code);
@@ -751,6 +862,49 @@ export function SimulationCanvas({
     const clearInputs = () => {
       keysHeld.clear();
     };
+
+    // First-Person drag-to-look handler (when OrbitControls is disabled in Tunanetra POV)
+    let fpvDragging = false;
+    let fpvLastX = 0;
+    let fpvLastY = 0;
+    const onCanvasPointerDown = (e: PointerEvent) => {
+      if (
+        gameStateRef.current === 'playing' &&
+        !modalOpenRef.current &&
+        roleRef.current === 'tunanetra' &&
+        visionModeRef.current !== 'normal'
+      ) {
+        fpvDragging = true;
+        fpvLastX = e.clientX;
+        fpvLastY = e.clientY;
+      }
+    };
+    const onCanvasPointerMove = (e: PointerEvent) => {
+      if (!fpvDragging) return;
+      if (
+        gameStateRef.current !== 'playing' ||
+        modalOpenRef.current ||
+        roleRef.current !== 'tunanetra' ||
+        visionModeRef.current === 'normal'
+      ) {
+        fpvDragging = false;
+        return;
+      }
+      const dx = e.clientX - fpvLastX;
+      const dy = e.clientY - fpvLastY;
+      fpvLastX = e.clientX;
+      fpvLastY = e.clientY;
+      simState.fpvYaw -= dx * 0.0045;
+      simState.fpvPitch = THREE.MathUtils.clamp(simState.fpvPitch - dy * 0.0038, -0.68, 0.42);
+    };
+    const onCanvasPointerUp = () => {
+      fpvDragging = false;
+    };
+
+    canvas.addEventListener('pointerdown', onCanvasPointerDown);
+    window.addEventListener('pointermove', onCanvasPointerMove);
+    window.addEventListener('pointerup', onCanvasPointerUp);
+    window.addEventListener('pointercancel', onCanvasPointerUp);
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -849,6 +1003,18 @@ export function SimulationCanvas({
             ? {
                 text: simState.voiceSubtitleText,
                 category: simState.voiceSubtitleCategory,
+              }
+            : null,
+        visionMode: roleRef.current === 'tunanetra' ? visionModeRef.current : 'normal',
+        tunanetraStatus:
+          roleRef.current === 'tunanetra' && visionModeRef.current !== 'normal'
+            ? {
+                onTactile: simState.tunanetraOnTactile,
+                onRoad: simState.tunanetraOnRoad,
+                offPathDirection: simState.tunanetraOffPathDir,
+                nearbyTrafficDist: simState.tunanetraTrafficDist,
+                audioPulseSeq: simState.audioPulseSeq,
+                lastAudioLabel: simState.lastAudioLabel,
               }
             : null,
         muted: soundEngine.muted,
@@ -996,14 +1162,21 @@ export function SimulationCanvas({
       frameId = window.setTimeout(poll, 5);
     }
 
-    const animatePlayerMesh = (handles: CharacterHandles, distDelta: number) => {
+    const animatePlayerMesh = (handles: CharacterHandles, distDelta: number, nowSec: number) => {
       if (distDelta > 0.001) {
         simState.playerWalkDist += distDelta * 3.8;
-        const swing = Math.sin(simState.playerWalkDist) * 0.55;
+        const swing = Math.sin(simState.playerWalkDist) * 0.56;
+        const bob = Math.abs(Math.sin(simState.playerWalkDist)) * 0.025;
         if (handles.leftLeg) handles.leftLeg.rotation.x = swing;
         if (handles.rightLeg) handles.rightLeg.rotation.x = -swing;
-        if (handles.leftArm) handles.leftArm.rotation.x = -swing * 0.7;
-        if (handles.rightArm && !handles.cane) handles.rightArm.rotation.x = swing * 0.7;
+        if (handles.leftShin) handles.leftShin.rotation.x = Math.max(0, -swing * 0.65);
+        if (handles.rightShin) handles.rightShin.rotation.x = Math.max(0, swing * 0.65);
+        if (handles.leftArm) handles.leftArm.rotation.x = -swing * 0.68;
+        if (handles.leftForearm) handles.leftForearm.rotation.x = -0.18 - Math.max(0, swing * 0.28);
+        if (handles.rightArm && !handles.cane) handles.rightArm.rotation.x = swing * 0.68;
+        if (handles.rightForearm && !handles.cane) handles.rightForearm.rotation.x = -0.18 - Math.max(0, -swing * 0.28);
+        if (handles.upperBody) handles.upperBody.position.y = 0.88 + bob;
+        if (handles.torso) handles.torso.rotation.y = Math.sin(simState.playerWalkDist) * 0.06;
         if (handles.cane) handles.cane.rotation.y = Math.sin(simState.playerWalkDist * 0.72) * 0.28;
         if (handles.wheels) {
           handles.wheels.forEach((w) => {
@@ -1011,10 +1184,19 @@ export function SimulationCanvas({
           });
         }
       } else {
+        // Smooth decay + subtle idle breathing
+        const breath = Math.sin(nowSec * 2.4) * 0.012;
         if (handles.leftLeg) handles.leftLeg.rotation.x *= 0.85;
         if (handles.rightLeg) handles.rightLeg.rotation.x *= 0.85;
+        if (handles.leftShin) handles.leftShin.rotation.x *= 0.85;
+        if (handles.rightShin) handles.rightShin.rotation.x *= 0.85;
         if (handles.leftArm) handles.leftArm.rotation.x *= 0.85;
+        if (handles.leftForearm) handles.leftForearm.rotation.x = THREE.MathUtils.lerp(handles.leftForearm.rotation.x, -0.06, 0.15);
         if (handles.rightArm && !handles.cane) handles.rightArm.rotation.x *= 0.85;
+        if (handles.rightForearm && !handles.cane) handles.rightForearm.rotation.x = THREE.MathUtils.lerp(handles.rightForearm.rotation.x, -0.06, 0.15);
+        if (handles.upperBody) handles.upperBody.position.y = 0.88 + breath;
+        if (handles.torso) handles.torso.rotation.y *= 0.85;
+        if (handles.head) handles.head.rotation.y = Math.sin(nowSec * 0.9) * 0.05;
         if (handles.cane) handles.cane.rotation.y *= 0.85;
       }
     };
@@ -1036,38 +1218,101 @@ export function SimulationCanvas({
         simState.prevRole = roleRef.current;
       }
 
+      const activeVisionMode: TunanetraVisionMode =
+        roleRef.current === 'tunanetra' &&
+        (gameStateRef.current === 'playing' || gameStateRef.current === 'paused')
+          ? visionModeRef.current
+          : 'normal';
+      const isFirstPersonPov =
+        (gameStateRef.current === 'playing' || gameStateRef.current === 'paused') &&
+        roleRef.current === 'tunanetra' &&
+        activeVisionMode !== 'normal';
+      const isLowVision = activeVisionMode === 'low_vision';
+
+      const desiredCanvasFilter = isLowVision ? 'blur(2.6px) contrast(1.22) brightness(1.06)' : '';
+      if (simState.prevCanvasFilter !== desiredCanvasFilter) {
+        canvas.style.filter = desiredCanvasFilter;
+        simState.prevCanvasFilter = desiredCanvasFilter;
+      }
+
+      if (simState.prevFpv !== isFirstPersonPov) {
+        if (isFirstPersonPov) {
+          controls.enabled = false;
+          simState.fpvYaw = simState.playerYaw;
+          simState.fpvPitch = -0.18;
+          camera.near = 0.2;
+          camera.updateProjectionMatrix();
+        } else {
+          controls.enabled = true;
+          playerChar.group.visible = true;
+          fpvCaneGroup.visible = false;
+          camera.near = 0.6;
+          camera.updateProjectionMatrix();
+          if (simState.cameraPreset === 'follow') {
+            const backX = simState.playerX - Math.sin(simState.playerYaw) * 8.5;
+            const backZ = simState.playerZ - Math.cos(simState.playerYaw) * 8.5;
+            camera.position.set(backX, 5.2, backZ);
+            controls.target.set(simState.playerX, 1.35, simState.playerZ);
+          }
+        }
+        simState.prevFpv = isFirstPersonPov;
+      }
+
       // Snap camera smoothly when entering playing from title
       if (simState.prevGameState !== gameStateRef.current) {
         if (gameStateRef.current === 'playing' && simState.prevGameState === 'title') {
-          const camBehind = suToWorld(SCHOOL_GATE_S - 9.5, NE_TACTILE_WIDE_U - 0.8);
-          camera.position.set(camBehind.x, 5.2, camBehind.z);
-          controls.target.set(simState.playerX, 1.2, simState.playerZ);
+          if (isFirstPersonPov) {
+            simState.fpvYaw = simState.playerYaw;
+            simState.fpvPitch = -0.18;
+            camera.position.set(simState.playerX, 1.75, simState.playerZ);
+          } else {
+            const camBehind = suToWorld(SCHOOL_GATE_S - 9.5, NE_TACTILE_WIDE_U - 0.8);
+            camera.position.set(camBehind.x, 5.2, camBehind.z);
+            controls.target.set(simState.playerX, 1.2, simState.playerZ);
+          }
           keysHeld.clear();
         }
         simState.prevGameState = gameStateRef.current;
       }
 
-      // Apply Time-of-Day lighting (including environmentIntensity for realistic Night mode)
+      // Apply Time-of-Day lighting (and override with Low Vision high-contrast light-stimulus visibility)
       const lightPreset = getLightingForTime(timeOfDayRef.current);
-      (scene.background as THREE.Color).setHex(lightPreset.skyColor);
+      const targetSkyHex = isLowVision ? 0x050912 : lightPreset.skyColor;
+      const targetFogHex = isLowVision ? 0x050912 : lightPreset.fogColor;
+      const targetFogDensity = isLowVision ? 0.042 : 0.0042;
+      const targetSunIntensity = isLowVision ? 0.16 : lightPreset.sunIntensity;
+      const targetHemiIntensity = isLowVision ? 0.15 : lightPreset.hemiIntensity;
+      const targetEnvIntensity = isLowVision ? 0.06 : lightPreset.environmentIntensity;
+      const targetRimIntensity = isLowVision ? 0.08 : 0.44;
+      const targetExposure = isLowVision ? 0.92 : 1.1;
+
+      (scene.background as THREE.Color).setHex(targetSkyHex);
       if (scene.fog instanceof THREE.FogExp2) {
-        scene.fog.color.setHex(lightPreset.fogColor);
+        scene.fog.color.setHex(targetFogHex);
+        scene.fog.density = THREE.MathUtils.lerp(scene.fog.density, targetFogDensity, Math.min(1, dt * 14));
       }
       sunLight.color.setHex(lightPreset.sunColor);
       const lightAlpha = Math.min(1, dt * 16);
-      sunLight.intensity = THREE.MathUtils.lerp(sunLight.intensity, lightPreset.sunIntensity, lightAlpha);
+      sunLight.intensity = THREE.MathUtils.lerp(sunLight.intensity, targetSunIntensity, lightAlpha);
       hemiLight.color.setHex(lightPreset.hemiSky);
       hemiLight.groundColor.setHex(lightPreset.hemiGround);
-      hemiLight.intensity = THREE.MathUtils.lerp(hemiLight.intensity, lightPreset.hemiIntensity, lightAlpha);
+      hemiLight.intensity = THREE.MathUtils.lerp(hemiLight.intensity, targetHemiIntensity, lightAlpha);
       scene.environmentIntensity = THREE.MathUtils.lerp(
         scene.environmentIntensity,
-        lightPreset.environmentIntensity,
+        targetEnvIntensity,
         lightAlpha
       );
-      const baseLampEmissive = lightPreset.streetLightsOn ? 2.4 : 0.22;
+      rimLight.intensity = THREE.MathUtils.lerp(rimLight.intensity, targetRimIntensity, lightAlpha);
+      renderer.toneMappingExposure = THREE.MathUtils.lerp(
+        renderer.toneMappingExposure,
+        targetExposure,
+        lightAlpha
+      );
+
+      const baseLampEmissive = isLowVision ? 4.2 : lightPreset.streetLightsOn ? 2.4 : 0.22;
       world.streetLightLampMat.emissiveIntensity = baseLampEmissive;
       world.streetPointLights.forEach((pl) => {
-        pl.intensity = lightPreset.streetLightsOn ? 22 : 0;
+        pl.intensity = isLowVision ? 12 : lightPreset.streetLightsOn ? 22 : 0;
       });
       const isSimRunning = gameStateRef.current === 'playing' || gameStateRef.current === 'title';
       const topBoostedLamps: StreetLampVisual[] = [];
@@ -1108,66 +1353,104 @@ export function SimulationCanvas({
           bLight.intensity = 0;
         }
       }
-      world.vehicleHeadBeamMat.opacity =
-        timeOfDayRef.current === 'malam' ? 0.58 : timeOfDayRef.current === 'sore' ? 0.22 : 0.0;
-      busHeadLight.intensity = lightPreset.streetLightsOn ? 22 : 0;
+      world.vehicleHeadBeamMat.opacity = isLowVision
+        ? 0.68
+        : timeOfDayRef.current === 'malam'
+          ? 0.58
+          : timeOfDayRef.current === 'sore'
+            ? 0.22
+            : 0.0;
+      busHeadLight.intensity = lightPreset.streetLightsOn || isLowVision ? 22 : 0;
       const isMalam = timeOfDayRef.current === 'malam';
       const isSore = timeOfDayRef.current === 'sore';
-      const tactileEmissive =
-        roleRef.current === 'tunanetra' || isMalam ? 0.72 : isSore ? 0.34 : 0.16;
+      const tactileEmissive = isLowVision
+        ? 1.95
+        : roleRef.current === 'tunanetra' || isMalam
+          ? 0.72
+          : isSore
+            ? 0.34
+            : 0.16;
       world.tactileGuideMat.emissiveIntensity = tactileEmissive;
-      world.tactileDotsMat.emissiveIntensity = tactileEmissive + 0.06;
-      world.smartTactileLedMat.emissiveIntensity = isMalam
-        ? 1.85
-        : isSore || roleRef.current === 'tunanetra'
-          ? 1.3
-          : 0.85;
-      world.smartTactilePillarMat.emissiveIntensity = isMalam ? 1.15 : isSore ? 0.85 : 0.5;
+      world.tactileDotsMat.emissiveIntensity = tactileEmissive + 0.15;
+      world.smartTactileLedMat.emissiveIntensity = isLowVision
+        ? 4.6
+        : isMalam
+          ? 1.85
+          : isSore || roleRef.current === 'tunanetra'
+            ? 1.3
+            : 0.85;
+      world.smartTactilePillarMat.emissiveIntensity = isLowVision
+        ? 2.4
+        : isMalam
+          ? 1.15
+          : isSore
+            ? 0.85
+            : 0.5;
       Object.values(world.haltes).forEach((h) => {
-        h.roofLedMat.emissiveIntensity = lightPreset.streetLightsOn ? 2.0 : 0.35;
+        h.roofLedMat.emissiveIntensity = isLowVision ? 3.8 : lightPreset.streetLightsOn ? 2.0 : 0.35;
       });
 
       if (isSimRunning) {
         // 1. Step Pelican Crossings
-        let anyCrossingActive = false;
+        let activeCrossingPelican: PelicanState | null = null;
         for (const p of pelicans) {
           const res = stepPelican(p, dt);
           if (res.enteredCrossing) {
             soundEngine.playPelicanCrossTick();
           }
-          if (p.phase === 'crossing') anyCrossingActive = true;
+          if (p.phase === 'crossing' && !activeCrossingPelican) activeCrossingPelican = p;
 
           // Update 3D Pelican visuals across ALL crosswalks on the map
           const vis = world.pelicans[p.id];
           if (!vis) continue;
           const flash = Math.sin(now * 0.012) > 0;
-          const amberOn = p.phase === 'warning' || (p.phase === 'idle' && timeOfDayRef.current === 'malam');
+          const amberOn = p.phase === 'warning' || (p.phase === 'idle' && (isMalam || isLowVision));
+          const stimMult = isLowVision ? 2.1 : 1.0;
           vis.amberBeaconMats.forEach((m) => {
-            m.emissiveIntensity = p.phase === 'warning' ? (flash ? 2.6 : 0.25) : amberOn ? 1.1 : 0.18;
+            m.emissiveIntensity =
+              (p.phase === 'warning' ? (flash ? 2.6 : 0.25) : amberOn ? 1.1 : 0.18) * stimMult;
           });
           vis.pedRedMats.forEach((m) => {
-            m.emissiveIntensity = p.phase === 'crossing' ? 0.1 : 1.5;
+            m.emissiveIntensity = (p.phase === 'crossing' ? 0.1 : 1.5) * stimMult;
           });
           vis.pedGreenMats.forEach((m) => {
             m.emissiveIntensity =
-              p.phase === 'crossing' ? 2.0 : p.phase === 'cooldown' ? (flash ? 1.5 : 0.15) : 0.1;
+              (p.phase === 'crossing' ? 2.0 : p.phase === 'cooldown' ? (flash ? 1.5 : 0.15) : 0.1) *
+              stimMult;
           });
           vis.roadStudMats.forEach((m) => {
             m.emissiveIntensity =
-              p.phase === 'warning' || p.phase === 'crossing'
+              (p.phase === 'warning' || p.phase === 'crossing'
                 ? 2.2
-                : timeOfDayRef.current === 'malam'
+                : isMalam || isLowVision
                   ? 1.8
-                  : 0.35;
+                  : 0.35) * stimMult;
           });
           vis.signEmissiveMat.emissiveIntensity =
-            p.phase === 'warning' || timeOfDayRef.current === 'malam' ? 0.85 : 0.15;
+            (p.phase === 'warning' || isMalam || isLowVision ? 0.85 : 0.15) * stimMult;
         }
-        if (anyCrossingActive) {
+        if (activeCrossingPelican) {
           simState.pelicanChimeAccum += dt;
           if (simState.pelicanChimeAccum >= 1.2) {
             simState.pelicanChimeAccum = 0;
-            soundEngine.playPelicanCrossTick();
+            const pCenterWorld =
+              activeCrossingPelican.road === 'jalan_pendidikan'
+                ? suToWorld(activeCrossingPelican.sCenter, 0)
+                : { x: simState.playerX, z: simState.playerZ };
+            const pPan = isFirstPersonPov
+              ? THREE.MathUtils.clamp(
+                  ((pCenterWorld.x - simState.playerX) * -Math.cos(simState.fpvYaw) +
+                    (pCenterWorld.z - simState.playerZ) * Math.sin(simState.fpvYaw)) /
+                    Math.max(1, Math.hypot(pCenterWorld.x - simState.playerX, pCenterWorld.z - simState.playerZ)),
+                  -1,
+                  1
+                )
+              : 0;
+            soundEngine.playPelicanCrossTick(pPan);
+            if (isFirstPersonPov) {
+              simState.audioPulseSeq += 1;
+              simState.lastAudioLabel = 'Pelican Hijau · Aman Menyeberang';
+            }
           }
         }
 
@@ -1435,11 +1718,21 @@ export function SimulationCanvas({
               npc.u = THREE.MathUtils.damp(npc.u, desiredU, 4.2, dt);
 
               npc.walkPhase += npc.speed * dt * 3.2;
-              if (npc.handles.leftLeg) npc.handles.leftLeg.rotation.x = Math.sin(npc.walkPhase) * 0.45;
-              if (npc.handles.rightLeg) npc.handles.rightLeg.rotation.x = -Math.sin(npc.walkPhase) * 0.45;
-              if (npc.handles.leftArm) npc.handles.leftArm.rotation.x = -Math.sin(npc.walkPhase) * 0.3;
+              const nSwing = Math.sin(npc.walkPhase) * 0.48;
+              if (npc.handles.leftLeg) npc.handles.leftLeg.rotation.x = nSwing;
+              if (npc.handles.rightLeg) npc.handles.rightLeg.rotation.x = -nSwing;
+              if (npc.handles.leftShin) npc.handles.leftShin.rotation.x = Math.max(0, -nSwing * 0.58);
+              if (npc.handles.rightShin) npc.handles.rightShin.rotation.x = Math.max(0, nSwing * 0.58);
+              if (npc.handles.leftArm) npc.handles.leftArm.rotation.x = -nSwing * 0.65;
+              if (npc.handles.leftForearm) npc.handles.leftForearm.rotation.x = -0.14 - Math.max(0, nSwing * 0.22);
               if (npc.handles.rightArm && !npc.handles.cane) {
-                npc.handles.rightArm.rotation.x = Math.sin(npc.walkPhase) * 0.3;
+                npc.handles.rightArm.rotation.x = npc.kind === 'elderly' ? nSwing * 0.35 : nSwing * 0.65;
+              }
+              if (npc.handles.upperBody) {
+                npc.handles.upperBody.position.y = 0.88 + Math.abs(nSwing) * 0.04;
+              }
+              if (npc.handles.torso) {
+                npc.handles.torso.rotation.y = nSwing * 0.09;
               }
               if (npc.handles.cane) npc.handles.cane.rotation.y = Math.sin(npc.walkPhase * 0.72) * 0.26;
               if (npc.handles.wheels) npc.handles.wheels.forEach((w) => (w.rotation.x += dt * 3));
@@ -1482,9 +1775,18 @@ export function SimulationCanvas({
               npc.s += (ds / dist) * stepDist;
               npc.u += (du / dist) * stepDist;
               npc.walkPhase += stepDist * 3.4;
-              if (npc.handles.leftLeg) npc.handles.leftLeg.rotation.x = Math.sin(npc.walkPhase) * 0.4;
-              if (npc.handles.rightLeg) npc.handles.rightLeg.rotation.x = -Math.sin(npc.walkPhase) * 0.4;
+              const hSwing = Math.sin(npc.walkPhase) * 0.42;
+              if (npc.handles.leftLeg) npc.handles.leftLeg.rotation.x = hSwing;
+              if (npc.handles.rightLeg) npc.handles.rightLeg.rotation.x = -hSwing;
+              if (npc.handles.leftShin) npc.handles.leftShin.rotation.x = Math.max(0, -hSwing * 0.5);
+              if (npc.handles.rightShin) npc.handles.rightShin.rotation.x = Math.max(0, hSwing * 0.5);
               if (npc.handles.wheels) npc.handles.wheels.forEach((w) => (w.rotation.x += stepDist * 2.5));
+            } else {
+              const idleBreath = Math.sin(now * 0.0024 + npc.walkPhase) * 0.012;
+              if (npc.handles.leftLeg) npc.handles.leftLeg.rotation.x *= 0.85;
+              if (npc.handles.rightLeg) npc.handles.rightLeg.rotation.x *= 0.85;
+              if (npc.handles.upperBody) npc.handles.upperBody.position.y = 0.88 + idleBreath;
+              if (npc.handles.head) npc.handles.head.rotation.y = Math.sin(now * 0.001 + npc.walkPhase) * 0.12;
             }
             const wp = suToWorld(npc.s, npc.u);
             npc.handles.group.position.set(wp.x, 0.18, wp.z);
@@ -1498,15 +1800,26 @@ export function SimulationCanvas({
           let moveRight = 0;
           if (keysHeld.has('KeyW') || keysHeld.has('ArrowUp')) moveForward += 1;
           if (keysHeld.has('KeyS') || keysHeld.has('ArrowDown')) moveForward -= 1;
-          if (keysHeld.has('KeyD') || keysHeld.has('ArrowRight')) moveRight += 1;
-          if (keysHeld.has('KeyA') || keysHeld.has('ArrowLeft')) moveRight -= 1;
+          if (isFirstPersonPov) {
+            if (keysHeld.has('KeyD')) moveRight += 1;
+            if (keysHeld.has('KeyA')) moveRight -= 1;
+            if (keysHeld.has('ArrowLeft')) simState.fpvYaw += 1.75 * dt;
+            if (keysHeld.has('ArrowRight')) simState.fpvYaw -= 1.75 * dt;
+          } else {
+            if (keysHeld.has('KeyD') || keysHeld.has('ArrowRight')) moveRight += 1;
+            if (keysHeld.has('KeyA') || keysHeld.has('ArrowLeft')) moveRight -= 1;
+          }
 
           let distMoved = 0;
           if (moveForward !== 0 || moveRight !== 0) {
-            camera.getWorldDirection(_fwd);
-            _fwd.y = 0;
-            if (_fwd.lengthSq() < 1e-4) _fwd.set(0, 0, 1);
-            _fwd.normalize();
+            if (isFirstPersonPov) {
+              _fwd.set(Math.sin(simState.fpvYaw), 0, Math.cos(simState.fpvYaw));
+            } else {
+              camera.getWorldDirection(_fwd);
+              _fwd.y = 0;
+              if (_fwd.lengthSq() < 1e-4) _fwd.set(0, 0, 1);
+              _fwd.normalize();
+            }
             _right.crossVectors(_fwd, THREE.Object3D.DEFAULT_UP).normalize();
 
             _move.set(0, 0, 0);
@@ -1523,12 +1836,16 @@ export function SimulationCanvas({
             distMoved = Math.hypot(nextX - prevPlayerX, nextZ - prevPlayerZ);
             simState.playerX = nextX;
             simState.playerZ = nextZ;
-            simState.playerYaw = Math.atan2(_move.x, _move.z);
-
-            // Keep OrbitControls anchored to player movement delta
-            _camDelta.set(nextX - playerChar.group.position.x, 0, nextZ - playerChar.group.position.z);
-            camera.position.add(_camDelta);
-            controls.target.add(_camDelta);
+            if (!isFirstPersonPov) {
+              simState.playerYaw = Math.atan2(_move.x, _move.z);
+              // Keep OrbitControls anchored to player movement delta
+              _camDelta.set(nextX - playerChar.group.position.x, 0, nextZ - playerChar.group.position.z);
+              camera.position.add(_camDelta);
+              controls.target.add(_camDelta);
+            }
+          }
+          if (isFirstPersonPov) {
+            simState.playerYaw = simState.fpvYaw;
           }
 
           const curSU = worldToSU(simState.playerX, simState.playerZ);
@@ -1543,7 +1860,8 @@ export function SimulationCanvas({
           const pMoveDz = simState.playerZ - playerChar.group.position.z;
           playerChar.group.position.set(simState.playerX, surfaceY, simState.playerZ);
           playerChar.group.rotation.y = simState.playerYaw;
-          animatePlayerMesh(playerChar, distMoved);
+          playerChar.group.visible = !isFirstPersonPov;
+          animatePlayerMesh(playerChar, distMoved, now / 1000);
 
           // Check player stepping on Smart Tactile Guiding Block + Directional Voice Guidance
           const { node: nearestTactileNode, dist: nearestTactileDist } = findNearestSmartTactileNodeWithDist(
@@ -1563,6 +1881,20 @@ export function SimulationCanvas({
           const onCitraRoad =
             Math.abs(simState.playerX - CITRA_GROUP_X) < 6.8 && simState.playerZ <= CITRA_GROUP_Z;
           const onAnyRoad = onRoad || onPembRoad || onCitraRoad;
+
+          simState.tunanetraOnTactile = Boolean(steppedPlayerNode);
+          simState.tunanetraOnRoad = onAnyRoad;
+          simState.tunanetraOffPathDir =
+            !steppedPlayerNode && !onAnyRoad && nearestTactileNode && nearestTactileDist > 1.05
+              ? computeRelativeSide(
+                  simState.playerX,
+                  simState.playerZ,
+                  simState.playerYaw,
+                  nearestTactileNode.worldPos.x,
+                  nearestTactileNode.worldPos.z
+                )
+              : null;
+
           const voiceCue = voiceController.evaluate({
             nowSec: now / 1000,
             dt,
@@ -1573,21 +1905,141 @@ export function SimulationCanvas({
             playerYaw: simState.playerYaw,
             steppedNode: steppedPlayerNode,
             nearestNodeDist: nearestTactileDist,
+            tunanetraPov: isFirstPersonPov,
+            nearestNodePos: nearestTactileNode?.worldPos ?? null,
             nodes: world.smartTactileNodes,
             corners: tactileCorners,
             halteLandmarks,
             rvmLandmarks: world.rvmLandmarks,
             pelicanButtons: world.pelicanButtons,
           });
-          if (voiceCue && voiceGuidanceEnabledRef.current) {
-            soundEngine.playTactileDirectionCue(
-              voiceCue.speakText,
-              voiceCue.category,
-              voiceCue.urgent
-            );
-            simState.voiceSubtitleText = voiceCue.subtitleText;
-            simState.voiceSubtitleCategory = voiceCue.category;
-            simState.voiceSubtitleTimer = 5.0;
+          if (voiceCue) {
+            if (voiceGuidanceEnabledRef.current) {
+              soundEngine.playTactileDirectionCue(
+                voiceCue.speakText,
+                voiceCue.category,
+                voiceCue.urgent
+              );
+              simState.voiceSubtitleText = voiceCue.subtitleText;
+              simState.voiceSubtitleCategory = voiceCue.category;
+              simState.voiceSubtitleTimer = 5.0;
+            } else if (roleRef.current === 'tunanetra' && voiceCue.category === 'off_path') {
+              soundEngine.playTactileVibrationAlert();
+            }
+            if (isFirstPersonPov) {
+              simState.audioPulseSeq += 1;
+              simState.lastAudioLabel =
+                voiceCue.category === 'off_path'
+                  ? 'Peringatan Haptik · Keluar Jalur Pemandu'
+                  : voiceCue.subtitleText;
+            }
+          }
+
+          // Enhanced White Cane Sweep/Tap & Environmental Spatial Audio in Tunanetra Mode
+          if (roleRef.current === 'tunanetra') {
+            if (distMoved > 0.002) {
+              simState.caneTapTimer -= dt;
+              if (simState.caneTapTimer <= 0) {
+                simState.caneTapTimer = 0.38;
+                simState.caneSweepSide = simState.caneSweepSide === 1 ? -1 : 1;
+                const caneSurface: 'tactile' | 'sidewalk' | 'road' = steppedPlayerNode
+                  ? 'tactile'
+                  : onAnyRoad
+                    ? 'road'
+                    : 'sidewalk';
+                soundEngine.playCaneTap(caneSurface, simState.caneSweepSide * 0.35);
+                if (isFirstPersonPov) {
+                  simState.audioPulseSeq += 1;
+                  simState.lastAudioLabel =
+                    caneSurface === 'tactile'
+                      ? 'Ketukan Tongkat · Jalur Pemandu Kuning'
+                      : caneSurface === 'road'
+                        ? 'Ketukan Tongkat · Aspal Jalan Raya'
+                        : 'Ketukan Tongkat · Trotoar Reguler';
+                }
+              }
+            } else {
+              simState.caneTapTimer = Math.min(simState.caneTapTimer, 0.08);
+            }
+
+            if (isFirstPersonPov) {
+              const pFwdX = Math.sin(simState.fpvYaw);
+              const pFwdZ = Math.cos(simState.fpvYaw);
+              const pRightX = -pFwdZ;
+              const pRightZ = pFwdX;
+
+              // Spatial nearby traffic hum
+              simState.trafficHumTimer -= dt;
+              let closestVehDist = Infinity;
+              let closestVehPan = 0;
+              for (const v of vehicles) {
+                if (v.speed < 0.8) continue;
+                const vp = suToWorld(v.s, v.u);
+                const dx = vp.x - simState.playerX;
+                const dz = vp.z - simState.playerZ;
+                const d = Math.hypot(dx, dz);
+                if (d < closestVehDist) {
+                  closestVehDist = d;
+                  closestVehPan = d > 0.1 ? (dx * pRightX + dz * pRightZ) / d : 0;
+                }
+              }
+              simState.tunanetraTrafficDist = closestVehDist < 22 ? Math.round(closestVehDist) : null;
+              if (simState.trafficHumTimer <= 0 && closestVehDist < 22) {
+                simState.trafficHumTimer = 0.9;
+                const closeness = 1 - closestVehDist / 22;
+                soundEngine.playTrafficHum(closestVehPan, closeness);
+                if (closestVehDist < 11) {
+                  simState.audioPulseSeq += 1;
+                  simState.lastAudioLabel =
+                    closestVehPan > 0.2
+                      ? 'Lalu Lintas Dekat (Sebelah Kanan)'
+                      : closestVehPan < -0.2
+                        ? 'Lalu Lintas Dekat (Sebelah Kiri)'
+                        : 'Lalu Lintas di Depan';
+                }
+              }
+
+              // Spatial bus arrival / docked beacon chime
+              simState.busBeaconTimer -= dt;
+              let closestBus: BusState | null = null;
+              let closestBusDist = Infinity;
+              let closestBusPan = 0;
+              for (const b of buses) {
+                if (b.phase !== 'approaching' && b.phase !== 'docked') continue;
+                const bp = suToWorld(b.s, b.u);
+                const dx = bp.x - simState.playerX;
+                const dz = bp.z - simState.playerZ;
+                const d = Math.hypot(dx, dz);
+                if (d < 26 && d < closestBusDist) {
+                  closestBusDist = d;
+                  closestBus = b;
+                  closestBusPan = d > 0.1 ? (dx * pRightX + dz * pRightZ) / d : 0;
+                }
+              }
+              if (closestBus) {
+                if (
+                  closestBus.phase === 'docked' &&
+                  closestBus.doorOpenProgress > 0.45 &&
+                  simState.lastDockedNotifiedId !== closestBus.id
+                ) {
+                  simState.lastDockedNotifiedId = closestBus.id;
+                  simState.audioPulseSeq += 1;
+                  simState.lastAudioLabel = `Bus ${closestBus.corridor} Tiba di Peron`;
+                  if (voiceGuidanceEnabledRef.current) {
+                    soundEngine.speakIndonesian(
+                      `Bus ${closestBus.corridor} telah tiba di halte, pintu terbuka`,
+                      false
+                    );
+                  }
+                }
+                if (simState.busBeaconTimer <= 0) {
+                  simState.busBeaconTimer = 2.4;
+                  soundEngine.playBusArrivalBeacon(closestBusPan, 1 - closestBusDist / 26);
+                }
+              } else {
+                simState.lastDockedNotifiedId = '';
+              }
+            }
           }
 
           // Jaywalking safety check
@@ -1735,18 +2187,55 @@ export function SimulationCanvas({
 
           simState.activePrompt = bestPrompt;
 
-          // Smooth third-person camera follow & preset support
-          if (simState.cameraPreset === 'overview') {
-            _targetFocus.set(32, 1.5, 34);
-            _desiredCamPos.set(-54, 72, -52);
-            controls.target.lerp(_targetFocus, 1 - Math.exp(-3.5 * dt));
-            camera.position.lerp(_desiredCamPos, 1 - Math.exp(-3.5 * dt));
+          // Camera positioning: First-Person Tunanetra POV vs Third-Person Follow/Overview
+          if (isFirstPersonPov) {
+            const fpvFwdX = Math.sin(simState.fpvYaw);
+            const fpvFwdZ = Math.cos(simState.fpvYaw);
+            const fpvRightX = -fpvFwdZ;
+            const fpvRightZ = fpvFwdX;
+            const headBob = distMoved > 0.002 ? Math.abs(Math.sin(simState.playerWalkDist)) * 0.025 : 0;
+            const eyeY = surfaceY + 1.56 + headBob;
+            camera.position.set(simState.playerX, eyeY, simState.playerZ);
+            const cosPitch = Math.cos(simState.fpvPitch);
+            const sinPitch = Math.sin(simState.fpvPitch);
+            camera.lookAt(
+              simState.playerX + fpvFwdX * cosPitch * 8,
+              eyeY + sinPitch * 8,
+              simState.playerZ + fpvFwdZ * cosPitch * 8
+            );
+            controls.target.set(
+              simState.playerX + fpvFwdX * 4,
+              surfaceY + 1.2,
+              simState.playerZ + fpvFwdZ * 4
+            );
+
+            // First-person sweeping white cane in Low Vision mode
+            fpvCaneGroup.visible = isLowVision;
+            if (isLowVision) {
+              const sweepYaw = Math.sin(simState.playerWalkDist * 0.72) * 0.26;
+              fpvCaneGroup.position.set(
+                simState.playerX + fpvRightX * 0.22 + fpvFwdX * 0.42,
+                surfaceY + 1.05,
+                simState.playerZ + fpvRightZ * 0.22 + fpvFwdZ * 0.42
+              );
+              fpvCaneGroup.scale.set(1, 1, 1.35);
+              fpvCaneGroup.rotation.set(0.48, simState.fpvYaw + 0.1 + sweepYaw, 0, 'YXZ');
+            }
           } else {
-            _targetFocus.set(simState.playerX, 1.35, simState.playerZ);
-            controls.target.lerp(_targetFocus, 1 - Math.exp(-8 * dt));
+            fpvCaneGroup.visible = false;
+            if (simState.cameraPreset === 'overview') {
+              _targetFocus.set(32, 1.5, 34);
+              _desiredCamPos.set(-54, 72, -52);
+              controls.target.lerp(_targetFocus, 1 - Math.exp(-3.5 * dt));
+              camera.position.lerp(_desiredCamPos, 1 - Math.exp(-3.5 * dt));
+            } else {
+              _targetFocus.set(simState.playerX, 1.35, simState.playerZ);
+              controls.target.lerp(_targetFocus, 1 - Math.exp(-8 * dt));
+            }
+            controls.update();
           }
-          controls.update();
         } else if (gameStateRef.current === 'title') {
+          fpvCaneGroup.visible = false;
           // Scenic Live World Camera Tour around Kawasan Sekolah X
           simState.titleOrbitAngle += dt * 0.14;
           const r = 34;
@@ -1758,6 +2247,14 @@ export function SimulationCanvas({
           controls.target.set(2, 1.5, 2);
           controls.update();
         }
+
+        // Keep directional sun shadow frustum centered around active focus so shadows stay crisp across the map
+        sunLight.target.position.set(
+          Math.round(controls.target.x * 2) * 0.5,
+          0,
+          Math.round(controls.target.z * 2) * 0.5
+        );
+        sunLight.position.copy(sunLight.target.position).add(sunOffset);
 
         // 7. Interactive Piezoelectric Sidewalk Tiles & Energy Flow Pulses (Player + NPCs)
         for (const tile of world.piezoTiles) {
@@ -1953,8 +2450,9 @@ export function SimulationCanvas({
           slot.group.position.copy(node.worldPos);
           slot.group.rotation.y = Math.atan2(node.dirVec.x, node.dirVec.z);
           slot.group.scale.set(node.tileWidth / 0.58, 1, node.tileLen / 1.24);
-          slot.ledMat.emissiveIntensity = 0.8 + node.activation * (isMalam ? 4.2 : 3.2);
-          slot.haloMat.opacity = node.activation * (isMalam ? 0.42 : 0.24);
+          slot.ledMat.emissiveIntensity =
+            (isLowVision ? 1.5 : 0.8) + node.activation * (isLowVision ? 5.2 : isMalam ? 4.2 : 3.2);
+          slot.haloMat.opacity = node.activation * (isLowVision ? 0.65 : isMalam ? 0.42 : 0.24);
         }
 
         let playerLightNode: SmartTactileNode | null = null;
@@ -1971,7 +2469,7 @@ export function SimulationCanvas({
           if (!stLight) continue;
           if (targetNode && targetNode.activation > 0.05) {
             stLight.position.set(targetNode.worldPos.x, targetNode.worldPos.y + 0.55, targetNode.worldPos.z);
-            stLight.intensity = targetNode.activation * (isMalam ? 6.5 : 3.2);
+            stLight.intensity = targetNode.activation * (isLowVision ? 8.2 : isMalam ? 6.5 : 3.2);
           } else {
             stLight.intensity = 0;
           }
@@ -2004,11 +2502,21 @@ export function SimulationCanvas({
       disposed = true;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      canvas.removeEventListener('pointerdown', onCanvasPointerDown);
+      window.removeEventListener('pointermove', onCanvasPointerMove);
+      window.removeEventListener('pointerup', onCanvasPointerUp);
+      window.removeEventListener('pointercancel', onCanvasPointerUp);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearInputs);
       document.removeEventListener('visibilitychange', clearInputs);
       window.removeEventListener('resize', onResize);
+      fpvCaneShaftGeo.dispose();
+      fpvCaneShaftMat.dispose();
+      fpvCaneBandGeo.dispose();
+      fpvCaneBandMat.dispose();
+      fpvCaneTipGeo.dispose();
+      fpvCaneTipMat.dispose();
       controls.dispose();
       world.dispose();
       renderer.dispose();

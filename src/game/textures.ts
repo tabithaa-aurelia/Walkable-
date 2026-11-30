@@ -453,6 +453,9 @@ export function createBuildingFacadeTexture(
         ctx.fillStyle = '#e2e8f0';
         ctx.fillRect(fx + 35, fy + 4, 4, 100);
         ctx.fillRect(fx + 4, fy + 52, 66, 4);
+        // Subtle sunlit sill shadow
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(fx - 4, fy + 108, 82, 8);
       }
     }
   } else if (variant === 'school_3f') {
@@ -483,65 +486,101 @@ export function createBuildingFacadeTexture(
         ctx.fillStyle = '#f1f5f9';
         ctx.fillRect(fx + 29, fy + 4, 4, 84);
         ctx.fillRect(fx + 4, fy + 44, 54, 4);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(fx - 3, fy + 92, 68, 6);
       }
     }
   } else if (variant === 'ruko') {
     // Commercial 3-story Indonesian shophouse facade
     ctx.fillStyle = '#e2e8f0';
     ctx.fillRect(0, 0, 512, 512);
+    // Vertical architectural pilaster accents
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(0, 0, 18, 512);
+    ctx.fillRect(494, 0, 18, 512);
+    ctx.fillRect(248, 0, 16, 340);
     // Colored shop awning band + ground-floor glass storefront
     ctx.fillStyle = '#0f766e';
-    ctx.fillRect(0, 340, 512, 28);
+    ctx.fillRect(0, 340, 512, 32);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(24, 346, 464, 6);
     ctx.fillStyle = '#1e293b';
-    ctx.fillRect(24, 376, 464, 120);
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillRect(34, 386, 200, 100);
-    ctx.fillRect(268, 386, 210, 100);
+    ctx.fillRect(24, 376, 464, 124);
+    const shopGrad = ctx.createLinearGradient(34, 386, 234, 486);
+    shopGrad.addColorStop(0, '#7dd3fc');
+    shopGrad.addColorStop(1, '#0369a1');
+    ctx.fillStyle = shopGrad;
+    ctx.fillRect(34, 386, 200, 104);
+    ctx.fillRect(268, 386, 210, 104);
+    // Storefront glass door divider
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(132, 386, 4, 104);
+    ctx.fillRect(370, 386, 4, 104);
     // Upper floor windows + balconies
     for (const fy of [48, 194]) {
       ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(0, fy + 106, 512, 14);
+      ctx.fillRect(0, fy + 106, 512, 16);
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(0, fy + 122, 512, 4);
       for (let fx = 36; fx < 460; fx += 116) {
         ctx.fillStyle = '#334155';
         ctx.fillRect(fx, fy, 84, 96);
-        ctx.fillStyle = '#0ea5e9';
+        const rGrad = ctx.createLinearGradient(fx, fy, fx + 84, fy + 96);
+        rGrad.addColorStop(0, '#bae6fd');
+        rGrad.addColorStop(0.5, '#0284c7');
+        rGrad.addColorStop(1, '#0c4a6e');
+        ctx.fillStyle = rGrad;
         ctx.fillRect(fx + 6, fy + 6, 72, 84);
-        ctx.fillStyle = '#cbd5e1';
+        ctx.fillStyle = '#e2e8f0';
         ctx.fillRect(fx + 40, fy + 6, 4, 84);
+        ctx.fillRect(fx + 6, fy + 48, 72, 4);
       }
     }
   } else if (variant === 'office') {
     // Modern curtain-wall glass & aluminum mullion office facade
-    ctx.fillStyle = '#334155';
+    ctx.fillStyle = '#1e293b';
     ctx.fillRect(0, 0, 512, 512);
     for (let row = 0; row < 4; row++) {
       const y = 16 + row * 124;
       ctx.fillStyle = '#64748b';
-      ctx.fillRect(0, y + 96, 512, 20);
+      ctx.fillRect(0, y + 96, 512, 22);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(0, y + 96, 512, 4);
       for (let col = 0; col < 4; col++) {
         const x = 14 + col * 124;
         const g = ctx.createLinearGradient(x, y, x + 106, y + 92);
         g.addColorStop(0, '#bae6fd');
-        g.addColorStop(0.45, '#0369a1');
+        g.addColorStop(0.45, '#0284c7');
         g.addColorStop(1, '#082f49');
         ctx.fillStyle = g;
         ctx.fillRect(x, y, 106, 92);
+        // Subtle vertical aluminum fin
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.35)';
+        ctx.fillRect(x + 51, y, 4, 92);
       }
     }
   } else {
     // Warm residential wall & windows
-    ctx.fillStyle = '#f1f5f9';
+    ctx.fillStyle = '#f8fafc';
     ctx.fillRect(0, 0, 512, 512);
     ctx.fillStyle = '#cbd5e1';
     ctx.fillRect(0, 440, 512, 72);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(0, 236, 512, 12);
     for (const fy of [68, 276]) {
       for (let fx = 48; fx < 440; fx += 140) {
         ctx.fillStyle = '#475569';
         ctx.fillRect(fx, fy, 92, 114);
-        ctx.fillStyle = '#38bdf8';
+        const resGrad = ctx.createLinearGradient(fx, fy, fx + 92, fy + 114);
+        resGrad.addColorStop(0, '#bae6fd');
+        resGrad.addColorStop(1, '#0284c7');
+        ctx.fillStyle = resGrad;
         ctx.fillRect(fx + 6, fy + 6, 80, 102);
         ctx.fillStyle = '#f8fafc';
         ctx.fillRect(fx + 44, fy + 6, 4, 102);
+        ctx.fillRect(fx + 6, fy + 54, 80, 4);
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(fx - 4, fy + 114, 100, 8);
       }
     }
   }
@@ -1099,6 +1138,150 @@ export function createSchoolCourtTexture(maxAniso: number): THREE.CanvasTexture 
   ctx.beginPath();
   ctx.arc(padX + cw - 12, 192, 108, Math.PI - 1.18, Math.PI + 1.18);
   ctx.stroke();
+
+  return finalizeTexture(canvas, maxAniso);
+}
+
+export function createRvmScreenTexture(maxAniso: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#082f49';
+  ctx.fillRect(0, 0, 256, 192);
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(4, 4, 248, 184);
+
+  ctx.fillStyle = '#0284c7';
+  ctx.fillRect(10, 10, 236, 42);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px "Plus Jakarta Sans", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('SMART RVM DAUR ULANG', 128, 38);
+
+  // Recycle circle badge
+  ctx.fillStyle = '#10b981';
+  ctx.beginPath();
+  ctx.arc(58, 106, 30, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText('♻', 58, 114);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 22px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('+15 POIN', 102, 96);
+  ctx.fillStyle = '#e0f2fe';
+  ctx.font = '600 15px "DM Sans", sans-serif';
+  ctx.fillText('Botol Plastik & Kaleng', 102, 122);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(16, 146, 224, 30);
+  ctx.fillStyle = '#4ade80';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 15px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('TEKAN [E] UNTUK SETOR', 128, 166);
+
+  return finalizeTexture(canvas, maxAniso);
+}
+
+export function createPelicanSignalTexture(
+  maxAniso: number,
+  signal: 'red' | 'green'
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#05080f';
+  ctx.fillRect(0, 0, 128, 128);
+
+  const color = signal === 'red' ? '#ef4444' : '#22c55e';
+  const dimRing = signal === 'red' ? '#7f1d1d' : '#14532d';
+
+  ctx.strokeStyle = dimRing;
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(64, 64, 54, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = color;
+  // Head
+  ctx.beginPath();
+  ctx.arc(64, 30, 11, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (signal === 'red') {
+    // Standing pedestrian silhouette
+    ctx.fillRect(54, 44, 20, 34);
+    ctx.fillRect(46, 46, 6, 26);
+    ctx.fillRect(76, 46, 6, 26);
+    ctx.fillRect(54, 78, 8, 28);
+    ctx.fillRect(66, 78, 8, 28);
+  } else {
+    // Striding pedestrian silhouette
+    ctx.save();
+    ctx.translate(64, 62);
+    ctx.fillRect(-8, -18, 16, 30);
+    ctx.rotate(-0.55);
+    ctx.fillRect(-5, 8, 9, 28);
+    ctx.rotate(1.1);
+    ctx.fillRect(-4, 8, 9, 28);
+    ctx.restore();
+    // Arm swing
+    ctx.save();
+    ctx.translate(64, 48);
+    ctx.rotate(0.6);
+    ctx.fillRect(-4, 0, 7, 22);
+    ctx.rotate(-1.2);
+    ctx.fillRect(-3, 0, 7, 22);
+    ctx.restore();
+  }
+
+  return finalizeTexture(canvas, maxAniso);
+}
+
+export function createWheelchairZoneTexture(maxAniso: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(10, 10, 236, 236);
+
+  // Stylized wheelchair emblem in white
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(118, 62, 16, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 14;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(114, 86);
+  ctx.lineTo(114, 146);
+  ctx.lineTo(166, 146);
+  ctx.lineTo(182, 186);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(108, 158, 42, 0.35, Math.PI * 1.48);
+  ctx.stroke();
+
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 20px "Plus Jakarta Sans", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('AKSES KURSI RODA', 128, 228);
 
   return finalizeTexture(canvas, maxAniso);
 }

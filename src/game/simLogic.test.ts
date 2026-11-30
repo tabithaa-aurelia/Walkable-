@@ -642,3 +642,115 @@ test('Directional voice guidance computes relative left/right turns, landmarks, 
   assert.equal(offCue?.category, 'off_path');
   assert.equal(offCue?.speakText, 'Anda keluar dari jalur pemandu');
 });
+
+test('Tunanetra POV voice guidance immediately tells player to slide left or right when off guiding block and announces Halte arrival', () => {
+  const nodes: GuidanceNodeLike[] = [
+    {
+      id: 0,
+      chainId: 'main_path',
+      seqIndex: 0,
+      worldPos: { x: 0, z: 0 },
+      dirVec: { x: 1, z: 0 },
+      isJunction: false,
+      zoneLabel: 'sidewalk',
+    },
+    {
+      id: 1,
+      chainId: 'halte_zone',
+      seqIndex: 0,
+      worldPos: { x: 20, z: 0 },
+      dirVec: { x: 1, z: 0 },
+      isJunction: false,
+      zoneLabel: 'halte',
+    },
+  ];
+  const controller = new VoiceGuidanceController();
+
+  // Facing +X (yaw = Math.PI/2): right is +Z, left is -Z.
+  // 1. Player steps on guiding block
+  controller.evaluate({
+    nowSec: 1.0,
+    dt: 0.05,
+    onRoad: false,
+    isMoving: true,
+    playerX: 0,
+    playerZ: 0,
+    playerYaw: Math.PI / 2,
+    steppedNode: nodes[0],
+    nearestNodeDist: 0,
+    tunanetraPov: true,
+    nearestNodePos: nodes[0].worldPos,
+    nodes,
+    corners: [],
+    halteLandmarks: [],
+    rvmLandmarks: [],
+    pelicanButtons: [],
+  });
+
+  // 2. Player drifts right (+Z = 2.0) -> nearest node at z=0 is to the left -> "geser ke kiri"
+  const driftRightCue = controller.evaluate({
+    nowSec: 1.4,
+    dt: 0.05,
+    onRoad: false,
+    isMoving: true,
+    playerX: 0,
+    playerZ: 2.0,
+    playerYaw: Math.PI / 2,
+    steppedNode: null,
+    nearestNodeDist: 2.0,
+    tunanetraPov: true,
+    nearestNodePos: nodes[0].worldPos,
+    nodes,
+    corners: [],
+    halteLandmarks: [],
+    rvmLandmarks: [],
+    pelicanButtons: [],
+  });
+  assert.equal(driftRightCue?.category, 'off_path');
+  assert.equal(driftRightCue?.speakText, 'Keluar dari jalur pemandu, geser ke kiri');
+
+  // 3. Player drifts left (-Z = -2.0) -> nearest node at z=0 is to the right -> "geser ke kanan"
+  const driftLeftCue = controller.evaluate({
+    nowSec: 6.0,
+    dt: 0.05,
+    onRoad: false,
+    isMoving: true,
+    playerX: 0,
+    playerZ: -2.0,
+    playerYaw: Math.PI / 2,
+    steppedNode: null,
+    nearestNodeDist: 2.0,
+    tunanetraPov: true,
+    nearestNodePos: nodes[0].worldPos,
+    nodes,
+    corners: [],
+    halteLandmarks: [],
+    rvmLandmarks: [],
+    pelicanButtons: [],
+  });
+  assert.equal(driftLeftCue?.category, 'off_path');
+  assert.equal(driftLeftCue?.speakText, 'Keluar dari jalur pemandu, geser ke kanan');
+
+  // 4. Arriving at Halte zone announces "Tiba di Halte Bus"
+  const halteCue = controller.evaluate({
+    nowSec: 12.0,
+    dt: 0.05,
+    onRoad: false,
+    isMoving: true,
+    playerX: 20,
+    playerZ: 0,
+    playerYaw: Math.PI / 2,
+    steppedNode: nodes[1],
+    nearestNodeDist: 0,
+    tunanetraPov: true,
+    nearestNodePos: nodes[1].worldPos,
+    nodes,
+    corners: [],
+    halteLandmarks: [{ id: 'halte_ne', x: 20, z: 0 }],
+    rvmLandmarks: [],
+    pelicanButtons: [],
+  });
+  assert.equal(halteCue?.category, 'facility');
+  assert.equal(halteCue?.speakText, 'Tiba di Halte Bus');
+});
+

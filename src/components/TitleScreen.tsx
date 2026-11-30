@@ -1,10 +1,12 @@
-import { Accessibility, Eye, User } from 'lucide-react';
+import { Accessibility, Eye, EyeOff, User } from 'lucide-react';
 import { ROLE_CONFIG } from '../game/simLogic';
-import type { McRole } from '../game/types';
+import type { McRole, TunanetraVisionMode } from '../game/types';
 
 interface TitleScreenProps {
   selectedRole: McRole;
+  visionMode: TunanetraVisionMode;
   onSelectRole: (role: McRole) => void;
+  onSelectVisionMode: (mode: TunanetraVisionMode) => void;
   onStart: () => void;
 }
 
@@ -14,7 +16,13 @@ const ROLES: Array<{ id: McRole; icon: typeof User }> = [
   { id: 'tunanetra', icon: Eye },
 ];
 
-export function TitleScreen({ selectedRole, onSelectRole, onStart }: TitleScreenProps) {
+export function TitleScreen({
+  selectedRole,
+  visionMode,
+  onSelectRole,
+  onSelectVisionMode,
+  onStart,
+}: TitleScreenProps) {
   return (
     <div className="fixed inset-0 z-20 flex items-center justify-start bg-gradient-to-r from-slate-950/92 via-slate-950/75 to-transparent p-6 md:p-14">
       <div className="max-w-xl space-y-6">
@@ -83,6 +91,58 @@ export function TitleScreen({ selectedRole, onSelectRole, onStart }: TitleScreen
               );
             })}
           </div>
+
+          {selectedRole === 'tunanetra' && (
+            <div
+              data-testid="title-tunanetra-vision-selector"
+              className="mt-2 rounded-xl border border-amber-400/50 bg-slate-900/90 p-3"
+            >
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <span className="font-display font-bold text-amber-300">
+                  Pilih Level Simulasi Tunanetra (Kamera POV Orang Pertama)
+                </span>
+                <span className="text-[11px] text-slate-400">Tekan C / Esc di game</span>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => onSelectVisionMode('low_vision')}
+                  aria-pressed={visionMode === 'low_vision'}
+                  className={`flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors ${
+                    visionMode === 'low_vision'
+                      ? 'border-amber-400 bg-amber-400/15 text-white'
+                      : 'border-slate-700 bg-slate-950/70 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <Eye className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <div>
+                    <div className="font-display text-xs font-bold">Mode 1: Low Vision</div>
+                    <div className="text-[11px] text-slate-400">
+                      Sisa penglihatan kabur, fokus rangsangan cahaya LED pemandu & lampu
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectVisionMode('total_blindness')}
+                  aria-pressed={visionMode === 'total_blindness'}
+                  className={`flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors ${
+                    visionMode === 'total_blindness'
+                      ? 'border-sky-400 bg-sky-400/15 text-white'
+                      : 'border-slate-700 bg-slate-950/70 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                  <div>
+                    <div className="font-display text-xs font-bold">Mode 2: Buta Total (100%)</div>
+                    <div className="text-[11px] text-slate-400">
+                      Layar hitam penuh, 100% navigasi suara pemandu & ketukan tongkat
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Primary CTA */}

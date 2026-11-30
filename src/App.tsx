@@ -5,8 +5,9 @@ import { PauseModal, TripCompleteModal } from './components/PauseAndCompleteModa
 import { SimulationCanvas, type SimulationApi } from './components/SimulationCanvas';
 import { TicketModal } from './components/TicketModal';
 import { TitleScreen } from './components/TitleScreen';
+import { TunanetraVisionOverlay } from './components/TunanetraVisionOverlay';
 import { createInitialPelicans } from './game/simLogic';
-import type { GameState, HudSnapshot, McRole, TimeOfDay } from './game/types';
+import type { GameState, HudSnapshot, McRole, TimeOfDay, TunanetraVisionMode } from './game/types';
 
 function getInitialAutoStart(): boolean {
   if (typeof window === 'undefined') return false;
@@ -18,6 +19,7 @@ export default function App() {
     getInitialAutoStart() ? 'playing' : 'title'
   );
   const [role, setRole] = useState<McRole>('reguler');
+  const [visionMode, setVisionMode] = useState<TunanetraVisionMode>('normal');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('siang');
   const [muted, setMuted] = useState(false);
   const [voiceGuidanceEnabled, setVoiceGuidanceEnabled] = useState(true);
@@ -50,6 +52,8 @@ export default function App() {
     tactileGuidanceBanner: null,
     voiceGuidanceEnabled: true,
     voiceGuidanceSubtitle: null,
+    visionMode: 'normal',
+    tunanetraStatus: null,
     muted: false,
     lastTripSummary: null,
   }));
@@ -57,6 +61,38 @@ export default function App() {
   useEffect(() => {
     document.body.dataset.state = gameState;
   }, [gameState]);
+
+  const handleSelectRole = useCallback((nextRole: McRole) => {
+    setRole(nextRole);
+    if (nextRole === 'tunanetra') {
+      setVisionMode((prev) => (prev === 'normal' ? 'low_vision' : prev));
+    } else {
+      setVisionMode('normal');
+    }
+  }, []);
+
+  const handleSelectVisionMode = useCallback(
+    (nextMode: TunanetraVisionMode) => {
+      if (role !== 'tunanetra') return;
+      setVisionMode(nextMode);
+      if (nextMode !== 'normal') {
+        setCameraPreset('follow');
+        apiRef.current?.setCameraPreset('follow');
+      }
+    },
+    [role]
+  );
+
+  const handleCycleVisionMode = useCallback(() => {
+    if (role !== 'tunanetra') return;
+    setVisionMode((prev) => (prev === 'low_vision' ? 'total_blindness' : 'low_vision'));
+    setCameraPreset('follow');
+    apiRef.current?.setCameraPreset('follow');
+  }, [role]);
+
+  const handleExitFirstPerson = useCallback(() => {
+    setVisionMode('normal');
+  }, []);
 
   const handleStart = useCallback(() => {
     if (document.activeElement instanceof HTMLElement) {
@@ -90,6 +126,9 @@ export default function App() {
   const handleToggleCamera = useCallback(() => {
     setCameraPreset((prev) => {
       const next = prev === 'follow' ? 'overview' : 'follow';
+      if (next === 'overview') {
+        setVisionMode('normal');
+      }
       apiRef.current?.setCameraPreset(next);
       return next;
     });
@@ -123,6 +162,7 @@ export default function App() {
       <SimulationCanvas
         gameState={gameState}
         role={role}
+        visionMode={role === 'tunanetra' ? visionMode : 'normal'}
         timeOfDay={timeOfDay}
         muted={muted}
         voiceGuidanceEnabled={voiceGuidanceEnabled}
@@ -133,14 +173,23 @@ export default function App() {
         onTripComplete={handleTripComplete}
         onTogglePause={handleTogglePause}
         onToggleVoiceGuidance={() => setVoiceGuidanceEnabled((v) => !v)}
+        onCycleVisionMode={handleCycleVisionMode}
+        onExitFirstPerson={handleExitFirstPerson}
         apiRef={apiRef}
       />
+
+      {/* Tunanetra Vision Simulation Overlays (Low Vision Blur/Vignette & Total Blindness Audio Visualizer) */}
+      {(gameState === 'playing' || gameState === 'paused') && (
+        <TunanetraVisionOverlay hud={hud} />
+      )}
 
       {/* Title Screen & Character Selector */}
       {gameState === 'title' && (
         <TitleScreen
           selectedRole={role}
-          onSelectRole={setRole}
+          visionMode={visionMode}
+          onSelectRole={handleSelectRole}
+          onSelectVisionMode={handleSelectVisionMode}
           onStart={handleStart}
         />
       )}
@@ -153,6 +202,8 @@ export default function App() {
           onChangeTime={setTimeOfDay}
           onToggleCamera={handleToggleCamera}
           onToggleVoiceGuidance={() => setVoiceGuidanceEnabled((v) => !v)}
+          onSelectVisionMode={handleSelectVisionMode}
+          onCycleVisionMode={handleCycleVisionMode}
           onToggleMute={() => setMuted((m) => !m)}
           onPause={() => setGameState('paused')}
           onTriggerInteract={() => apiRef.current?.triggerInteract()}

@@ -1,6 +1,8 @@
 import {
   AudioLines,
   Camera,
+  Eye,
+  EyeOff,
   Pause,
   Recycle,
   ShieldCheck,
@@ -9,7 +11,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { ROLE_CONFIG } from '../game/simLogic';
-import type { HudSnapshot, TimeOfDay } from '../game/types';
+import type { HudSnapshot, TimeOfDay, TunanetraVisionMode } from '../game/types';
 import { MinimapRadar } from './MinimapRadar';
 
 interface GameHudProps {
@@ -18,6 +20,8 @@ interface GameHudProps {
   onChangeTime: (t: TimeOfDay) => void;
   onToggleCamera: () => void;
   onToggleVoiceGuidance: () => void;
+  onSelectVisionMode: (mode: TunanetraVisionMode) => void;
+  onCycleVisionMode: () => void;
   onToggleMute: () => void;
   onPause: () => void;
   onTriggerInteract: () => void;
@@ -29,6 +33,8 @@ export function GameHud({
   onChangeTime,
   onToggleCamera,
   onToggleVoiceGuidance,
+  onSelectVisionMode,
+  onCycleVisionMode,
   onToggleMute,
   onPause,
   onTriggerInteract,
@@ -47,9 +53,10 @@ export function GameHud({
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4">
       {/* Floating World-Projected E-Enforcement Fine Badges above Littering NPCs */}
-      {hud.activeFines
-        .filter((f) => f.visible)
-        .map((fine) => (
+      {hud.visionMode !== 'total_blindness' &&
+        hud.activeFines
+          .filter((f) => f.visible)
+          .map((fine) => (
           <div
             key={fine.id}
             data-testid={`fine-badge-${fine.id}`}
@@ -124,8 +131,77 @@ export function GameHud({
           </div>
         </div>
 
-        {/* Top-Center: Active Pelican / Bollard / Notification Banner (non-blocking) */}
-        <div className="flex max-w-md flex-col items-center gap-2">
+        {/* Top-Center: Tunanetra Vision Selector (exclusive) + Active Pelican / Notification Banner */}
+        <div className="flex max-w-xl flex-col items-center gap-2">
+          {hud.role === 'tunanetra' && (
+            <div
+              data-testid="tunanetra-vision-bar"
+              className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-amber-400/70 bg-slate-950/94 p-1.5 shadow-xl"
+              role="group"
+              aria-label="Mode Simulasi Penglihatan Tunanetra"
+            >
+              <button
+                type="button"
+                data-testid="vision-mode-low"
+                onClick={() => onSelectVisionMode('low_vision')}
+                aria-pressed={hud.visionMode === 'low_vision'}
+                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  hud.visionMode === 'low_vision'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>Low Vision</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="vision-mode-blind"
+                onClick={() => onSelectVisionMode('total_blindness')}
+                aria-pressed={hud.visionMode === 'total_blindness'}
+                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  hud.visionMode === 'total_blindness'
+                    ? 'bg-sky-400 text-slate-950'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                <span>Buta Total</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="cycle-vision-mode"
+                onClick={onCycleVisionMode}
+                title="Ganti Mode Penglihatan Tunanetra [C]"
+                aria-label="Ganti Mode Penglihatan [C]"
+                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-800"
+              >
+                <span>Mode</span>
+                <span className="font-mono-tabular rounded bg-slate-800 px-1 py-0.5 text-[10px] font-bold text-amber-300">
+                  C
+                </span>
+              </button>
+
+              {hud.visionMode !== 'normal' && (
+                <button
+                  type="button"
+                  data-testid="exit-fpv-button"
+                  onClick={() => onSelectVisionMode('normal')}
+                  title="Keluar dari POV Tunanetra ke Kamera Normal [Esc]"
+                  className="flex items-center gap-1.5 rounded-lg border border-rose-400/70 bg-rose-950/80 px-2.5 py-1.5 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-900"
+                >
+                  <Camera className="h-3.5 w-3.5 text-rose-300" />
+                  <span>Kembali ke Kamera Normal</span>
+                  <span className="font-mono-tabular rounded bg-rose-900/90 px-1 py-0.5 text-[10px] font-bold text-rose-100">
+                    Esc
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+
           {activePelican && (
             <div className="rounded-lg border border-amber-400/80 bg-slate-950/92 px-3.5 py-1.5 text-xs font-semibold text-amber-200 shadow-md">
               {activePelican.phase === 'warning' &&

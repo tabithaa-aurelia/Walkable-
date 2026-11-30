@@ -1,5 +1,7 @@
 export type McRole = 'reguler' | 'kursi_roda' | 'tunanetra';
 
+export type TunanetraVisionMode = 'normal' | 'low_vision' | 'total_blindness';
+
 export type TimeOfDay = 'siang' | 'sore' | 'malam';
 
 export type GameState = 'title' | 'playing' | 'paused' | 'gameover';
@@ -98,7 +100,15 @@ export interface LitterItem {
   kind: 'bottle' | 'can';
 }
 
-export type NpcKind = 'student' | 'elderly' | 'child' | 'pregnant' | 'wheelchair' | 'blind';
+export type NpcKind =
+  | 'student'
+  | 'elderly'
+  | 'child'
+  | 'pregnant'
+  | 'wheelchair'
+  | 'blind'
+  | 'adult_male'
+  | 'adult_female';
 
 export interface TicketInfo {
   id: string;
@@ -186,6 +196,15 @@ export interface HudSnapshot {
   voiceGuidanceSubtitle: {
     text: string;
     category: TactileVoiceCategory;
+  } | null;
+  visionMode: TunanetraVisionMode;
+  tunanetraStatus?: {
+    onTactile: boolean;
+    onRoad: boolean;
+    offPathDirection: 'kiri' | 'kanan' | 'depan' | null;
+    nearbyTrafficDist: number | null;
+    audioPulseSeq: number;
+    lastAudioLabel: string;
   } | null;
   muted: boolean;
   lastTripSummary: {

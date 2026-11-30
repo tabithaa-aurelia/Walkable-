@@ -21,12 +21,25 @@ class SoundEngine {
     return this.ctx;
   }
 
+  private connectWithPan(ctx: AudioContext, source: AudioNode, pan = 0): void {
+    const clampedPan = Math.max(-1, Math.min(1, pan));
+    if (Math.abs(clampedPan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(clampedPan, ctx.currentTime);
+      source.connect(panner);
+      panner.connect(ctx.destination);
+    } else {
+      source.connect(ctx.destination);
+    }
+  }
+
   private playTone(
     freq: number,
     duration: number,
     type: OscillatorType = 'sine',
     gainLevel = 0.08,
-    delay = 0
+    delay = 0,
+    pan = 0
   ): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -39,7 +52,7 @@ class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(gainLevel, now + 0.015);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    this.connectWithPan(ctx, gain, pan);
     osc.start(now);
     osc.stop(now + duration + 0.02);
   }
@@ -109,9 +122,9 @@ class SoundEngine {
     this.playTone(880, 0.16, 'triangle', 0.08, 0.11);
   }
 
-  public playPelicanCrossTick(): void {
-    this.playTone(1480, 0.06, 'sine', 0.045, 0);
-    this.playTone(1760, 0.05, 'sine', 0.035, 0.07);
+  public playPelicanCrossTick(pan = 0): void {
+    this.playTone(1480, 0.06, 'sine', 0.055, 0, pan);
+    this.playTone(1760, 0.05, 'sine', 0.045, 0.07, pan);
   }
 
   public playRvmDeposit(): void {
@@ -177,13 +190,81 @@ class SoundEngine {
       this.playTone(659.25, 0.09, 'sine', 0.045, 0.08);
       this.playTone(783.99, 0.14, 'sine', 0.045, 0.16);
     } else if (category === 'off_path') {
-      this.playTone(440, 0.11, 'triangle', 0.05, 0);
-      this.playTone(349.23, 0.15, 'triangle', 0.05, 0.11);
+      this.playTactileVibrationAlert();
     } else {
       this.playTactileGuidanceChime(false);
     }
 
     this.speakIndonesian(text, urgent || true);
+  }
+
+  public playCaneTap(surface: 'tactile' | 'sidewalk' | 'road', pan = 0): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Short filtered noise impulse for realistic cane tip contact
+    const bufLen = Math.floor(ctx.sampleRate * 0.035);
+    const buffer = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.25));
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = surface === 'road' ? 'lowpass' : 'bandpass';
+    filter.frequency.setValueAtTime(
+      surface === 'tactile' ? 2800 : surface === 'sidewalk' ? 1400 : 520,
+      now
+    );
+    filter.Q.setValueAtTime(surface === 'tactile' ? 2.6 : 1.4, now);
+
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(surface === 'tactile' ? 0.11 : 0.065, now);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.035);
+    noise.connect(filter);
+    filter.connect(nGain);
+    this.connectWithPan(ctx, nGain, pan);
+    noise.start(now);
+
+    if (surface === 'tactile') {
+      // Ribbed double-click ping distinct to yellow tactile guiding tiles
+      this.playTone(2150, 0.035, 'triangle', 0.055, 0, pan);
+      this.playTone(3150, 0.03, 'sine', 0.04, 0.032, pan);
+    } else if (surface === 'sidewalk') {
+      this.playTone(1180, 0.035, 'triangle', 0.038, 0, pan);
+    } else {
+      this.playTone(420, 0.05, 'sine', 0.048, 0, pan);
+    }
+  }
+
+  public playTactileVibrationAlert(pan = 0): void {
+    // Crisp haptic vibration double-buzz + optional device vibrate
+    this.playTone(118, 0.09, 'sawtooth', 0.075, 0, pan);
+    this.playTone(176, 0.09, 'triangle', 0.06, 0, pan);
+    this.playTone(118, 0.11, 'sawtooth', 0.075, 0.11, pan);
+    this.playTone(165, 0.11, 'triangle', 0.06, 0.11, pan);
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate([75, 45, 85]);
+      } catch {
+        // Ignore vibrate failures
+      }
+    }
+  }
+
+  public playTrafficHum(pan = 0, closeness = 0.5): void {
+    const level = Math.max(0.012, Math.min(0.052, 0.014 + closeness * 0.038));
+    this.playTone(95 + closeness * 45, 0.34, 'triangle', level, 0, pan);
+    this.playTone(145 + closeness * 60, 0.28, 'sine', level * 0.65, 0.04, pan);
+  }
+
+  public playBusArrivalBeacon(pan = 0, closeness = 0.6): void {
+    const level = Math.max(0.025, Math.min(0.075, 0.03 + closeness * 0.045));
+    this.playTone(587.33, 0.12, 'sine', level, 0, pan);
+    this.playTone(783.99, 0.18, 'sine', level, 0.11, pan);
   }
 
   public playHazardAlert(): void {
